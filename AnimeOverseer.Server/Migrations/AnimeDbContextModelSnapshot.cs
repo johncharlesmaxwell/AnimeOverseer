@@ -74,6 +74,9 @@ namespace AnimeOverseer.Server.Migrations
                     b.Property<decimal?>("Rating")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("RelationsSyncedAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("SeasonId")
                         .HasColumnType("INTEGER");
 

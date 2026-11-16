@@ -90,6 +90,11 @@ public class Anime
 
     public DateTime? CachedAt { get; set; }
 
+    // When this anime's franchise links were last refreshed by the relations sync, so
+    // later runs can skip titles refreshed recently. Written with ExecuteUpdate so it
+    // never bumps ModifiedAt (which the catalogue name snapshot watches).
+    public DateTime? RelationsSyncedAt { get; set; }
+
     // Audit timestamps are maintained by AnimeDbContext whenever this catalogue
     // record is inserted or changed.
     public DateTime CreatedAt { get; set; }

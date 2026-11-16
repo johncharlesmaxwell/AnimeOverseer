@@ -264,7 +264,7 @@ public class SyncService(AnimeDbContext db, IServiceScopeFactory scopeFactory, A
         public void Record(int localAnimeId, Exception exception)
             => Record($"local {localAnimeId}", exception);
 
-        private void Record(string item, Exception exception)
+        public void Record(string item, Exception exception)
         {
             Count++;
             if (IsUnexpected(exception))
@@ -481,54 +481,96 @@ public class SyncService(AnimeDbContext db, IServiceScopeFactory scopeFactory, A
         await db.SaveChangesAsync(ct);
     }
 
+    // Franchise links rarely change. Airing and upcoming titles gain sequels and spin-offs
+    // more often than finished ones, so they are refreshed sooner.
+    private const string CircuitBreakerMarker = "AnimeOverseer.CircuitBreaker";
+    internal static readonly TimeSpan ActiveRelationsRefreshInterval = TimeSpan.FromDays(14);
+    internal static readonly TimeSpan FinishedRelationsRefreshInterval = TimeSpan.FromDays(60);
+    private const int RelationsBatchSize = 50;
+    // As stored by AniList ("Finished"), Jikan ("Finished Airing") and Kitsu ("finished").
+    private static readonly string?[] FinishedStatuses = ["Finished", "Finished Airing", "finished"];
+
     public async Task RunRelationsSyncAsync(SyncJob job, CancellationToken ct)
     {
         var (years, seasons) = ParseJikanParams(job.Parameters);
         var syncedIds = GetSyncedIds(job);
-        var animeIds = await db.Animes.AsNoTracking()
-            .Where(anime => anime.AniListId != null && anime.AniListId > 0 && anime.MALId != null && anime.MALId > 0 && years.Contains(anime.Season.Year) && seasons.Contains(anime.Season.Name))
+        var now = DateTime.UtcNow;
+        var activeCutoff = now - ActiveRelationsRefreshInterval;
+        var finishedCutoff = now - FinishedRelationsRefreshInterval;
+        var selected = db.Animes.AsNoTracking()
+            .Where(anime => anime.AniListId != null && anime.AniListId > 0 && anime.MALId != null && anime.MALId > 0 && years.Contains(anime.Season.Year) && seasons.Contains(anime.Season.Name));
+        var selectedCount = await selected.CountAsync(ct);
+        var animeIds = await selected
+            .Where(anime => anime.RelationsSyncedAt == null ||
+                            anime.RelationsSyncedAt < (FinishedStatuses.Contains(anime.Status) ? finishedCutoff : activeCutoff))
             .OrderBy(anime => anime.Id).Select(anime => anime.Id).ToListAsync(ct);
         job.TotalCount = animeIds.Count;
-        Log(job, $"Related anime sync started — {job.TotalCount:N0} anime from AniList and Jikan");
+        var skipped = selectedCount - animeIds.Count;
+        Log(job, $"Related anime sync started — {job.TotalCount:N0} anime due from AniList and Jikan" +
+                 (skipped > 0 ? $"; {skipped:N0} skipped as refreshed within {ActiveRelationsRefreshInterval.TotalDays:N0} days " +
+                                $"({FinishedRelationsRefreshInterval.TotalDays:N0} for finished titles)" : ""));
         await db.SaveChangesAsync(ct);
 
         var failures = new ImportFailures("AniList relation", logger, db, job);
         var checkpoint = new ProgressCheckpoint();
+
+        async Task AdvanceAsync(int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                job.ProcessedCount++;
+                if (job.ProcessedCount % 20 == 0 || job.ProcessedCount == job.TotalCount)
+                    Log(job, $"Progress: {job.ProcessedCount:N0} / {job.TotalCount:N0}{failures.ProgressSuffix}");
+            }
+            if (failures.CircuitBreakerReason(job.ProcessedCount) is { } circuitBreakerReason)
+            {
+                Log(job, circuitBreakerReason, "Error");
+                job.SyncedAnimeIds = JsonSerializer.Serialize(syncedIds);
+                await db.SaveChangesAsync(ct);
+                var stop = new InvalidOperationException(circuitBreakerReason);
+                stop.Data[CircuitBreakerMarker] = true;
+                throw stop;
+            }
+            await SaveCheckpointAsync(job, syncedIds, checkpoint, ct);
+        }
+
         try
         {
-            foreach (var animeId in animeIds)
+            foreach (var batch in animeIds.Chunk(RelationsBatchSize))
             {
                 ct.ThrowIfCancellationRequested();
+                var processedBefore = job.ProcessedCount;
                 try
                 {
-                    // A fresh scope ensures a failed record cannot leave tracked changes
-                    // behind for the next one.
+                    // A fresh scope per batch keeps tracked changes from one batch out of the next.
                     using var cacheScope = scopeFactory.CreateScope();
                     var cache = cacheScope.ServiceProvider.GetRequiredService<AnimeCacheService>();
-                    await cache.FetchAndStoreRelationsAsync(animeId, ct);
-                    syncedIds.Add(animeId);
-                    failures.RecordSuccess();
+                    await cache.FetchAndStoreRelationsBatchAsync(batch, async (animeId, error) =>
+                    {
+                        if (error is null)
+                        {
+                            syncedIds.Add(animeId);
+                            failures.RecordSuccess();
+                        }
+                        else failures.Record(animeId, error);
+                        await AdvanceAsync(1);
+                    }, ct);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     throw;
                 }
+                catch (InvalidOperationException ex) when (ex.Data.Contains(CircuitBreakerMarker))
+                {
+                    throw;
+                }
                 catch (Exception ex)
                 {
-                    failures.Record(animeId, ex);
+                    // The batch's AniList request failed after retries. Count it once, so one
+                    // outage does not look like 50 bad records; its roots stay due for next run.
+                    failures.Record($"batch of {batch.Length} from local {batch[0]}", ex);
+                    await AdvanceAsync(batch.Length - (job.ProcessedCount - processedBefore));
                 }
-
-                job.ProcessedCount++;
-                if (job.ProcessedCount % 20 == 0 || job.ProcessedCount == job.TotalCount)
-                    Log(job, $"Progress: {job.ProcessedCount:N0} / {job.TotalCount:N0}{failures.ProgressSuffix}");
-                if (failures.CircuitBreakerReason(job.ProcessedCount) is { } circuitBreakerReason)
-                {
-                    Log(job, circuitBreakerReason, "Error");
-                    job.SyncedAnimeIds = JsonSerializer.Serialize(syncedIds);
-                    await db.SaveChangesAsync(ct);
-                    throw new InvalidOperationException(circuitBreakerReason);
-                }
-                await SaveCheckpointAsync(job, syncedIds, checkpoint, ct);
             }
         }
         finally

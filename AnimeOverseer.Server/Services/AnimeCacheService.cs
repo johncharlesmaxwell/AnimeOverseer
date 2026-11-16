@@ -253,37 +253,106 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
             .ToListAsync();
     }
 
-    /// <summary>Refreshes locally displayable franchise links using AniList and Jikan.</summary>
-    public async Task<int> FetchAndStoreRelationsAsync(int animeId, CancellationToken ct = default)
+    /// <summary>
+    /// Refreshes locally displayable franchise links for a batch of anime using AniList and
+    /// Jikan. AniList relation edges for the whole batch come from one request per 50 roots,
+    /// and only related anime missing from the catalogue are fetched in full and imported;
+    /// titles already in the catalogue are linked without being re-imported (the catalogue
+    /// syncs own those rows). A failed AniList request throws for the whole batch; a failure
+    /// for one root is passed to <paramref name="onProcessed"/> and does not stop the rest.
+    /// Each refreshed root gets <see cref="Anime.RelationsSyncedAt"/> set.
+    /// </summary>
+    public async Task FetchAndStoreRelationsBatchAsync(IReadOnlyCollection<int> animeIds, Func<int, Exception?, Task> onProcessed, CancellationToken ct = default)
     {
-        var root = await db.Animes.AsNoTracking().FirstOrDefaultAsync(anime => anime.Id == animeId, ct);
-        if (root?.AniListId is not > 0 || root.MALId is not > 0) return 0;
+        var ids = animeIds.Distinct().ToList();
+        var roots = await db.Animes.AsNoTracking()
+            .Where(anime => ids.Contains(anime.Id) && anime.AniListId != null && anime.AniListId > 0 && anime.MALId != null && anime.MALId > 0)
+            .Select(anime => new { anime.Id, AniListId = anime.AniListId!.Value, MalId = anime.MALId!.Value, anime.SeasonId })
+            .ToListAsync(ct);
 
-        var aniListRelations = await aniList.GetRelationsAsync(root.AniListId.Value, ct);
-        await UpsertAsync(aniListRelations.Select(item => item.Anime).ToList(), root.SeasonId, preserveExistingSeason: true, ct: ct);
-        var jikanRelations = await jikan.GetRelationsAsync(root.MALId.Value);
+        var edgesByRoot = await aniList.GetRelationEdgesAsync(roots.Select(root => root.AniListId).ToList(), ct);
+        var edges = edgesByRoot.Values.SelectMany(list => list).ToList();
+        var edgeAniListIds = edges.Select(edge => edge.AniListId).Distinct().ToList();
+        var edgeMalIds = edges.Where(edge => edge.MalId is > 0).Select(edge => edge.MalId!.Value).Distinct().ToList();
+        var known = await db.Animes.AsNoTracking()
+            .Where(anime => (anime.AniListId != null && edgeAniListIds.Contains(anime.AniListId.Value)) || (anime.MALId != null && edgeMalIds.Contains(anime.MALId.Value)))
+            .Select(anime => new { anime.AniListId, anime.MALId }).ToListAsync(ct);
+        var knownAniListIds = known.Where(anime => anime.AniListId is > 0).Select(anime => anime.AniListId!.Value).ToHashSet();
+        var knownMalIds = known.Where(anime => anime.MALId is > 0).Select(anime => anime.MALId!.Value).ToHashSet();
+        var missingIds = edges
+            .Where(edge => !knownAniListIds.Contains(edge.AniListId) && !(edge.MalId is int malId && knownMalIds.Contains(malId)))
+            .Select(edge => edge.AniListId).Distinct().ToList();
+        var fetched = missingIds.Count == 0
+            ? new Dictionary<int, Anime>()
+            : (await aniList.GetByAniListIdsAsync(missingIds, ct)).Where(anime => anime.AniListId is > 0)
+                .GroupBy(anime => anime.AniListId!.Value).ToDictionary(group => group.Key, group => group.First());
 
-        var relatedAniListIds = aniListRelations.Select(item => item.Anime.AniListId).Where(id => id is > 0).Select(id => id!.Value).ToArray();
+        var imported = new HashSet<int>();
+        foreach (var id in ids)
+        {
+            ct.ThrowIfCancellationRequested();
+            var root = roots.FirstOrDefault(item => item.Id == id);
+            Exception? error = null;
+            if (root is not null)
+            {
+                try
+                {
+                    var rootEdges = edgesByRoot.GetValueOrDefault(root.AniListId) ?? [];
+                    // New titles are imported with the first root that lists them; they take
+                    // their own start season, or that root's season when they have no date.
+                    var toImport = rootEdges.Select(edge => fetched.GetValueOrDefault(edge.AniListId))
+                        .Where(anime => anime is not null && !imported.Contains(anime.AniListId!.Value))
+                        .Select(anime => anime!).DistinctBy(anime => anime.AniListId).ToList();
+                    if (toImport.Count > 0)
+                    {
+                        await UpsertAsync(toImport, root.SeasonId, preserveExistingSeason: true, ct: ct);
+                        imported.UnionWith(toImport.Select(anime => anime.AniListId!.Value));
+                    }
+                    var jikanRelations = await jikan.GetRelationsAsync(root.MalId, ct);
+                    await StoreRelationLinksAsync(root.MalId, rootEdges, jikanRelations, ct);
+                    await db.Animes.Where(anime => anime.Id == root.Id)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(anime => anime.RelationsSyncedAt, DateTime.UtcNow), ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Do not let a failed root's tracked changes reach the next root's save.
+                    db.ChangeTracker.Clear();
+                    error = ex;
+                }
+            }
+            await onProcessed(id, error);
+        }
+    }
+
+    private async Task StoreRelationLinksAsync(int rootMalId, IReadOnlyCollection<AniListRelationEdge> aniListRelations, IReadOnlyCollection<AnimeRelation> jikanRelations, CancellationToken ct)
+    {
+        var relatedAniListIds = aniListRelations.Select(item => item.AniListId).Distinct().ToArray();
         var relatedMalIds = jikanRelations.Select(item => item.AnimeId)
-            .Concat(aniListRelations.Select(item => item.Anime.MALId).Where(id => id is > 0).Select(id => id!.Value))
+            .Concat(aniListRelations.Where(item => item.MalId is > 0).Select(item => item.MalId!.Value))
             .Distinct().ToArray();
         var local = await db.Animes.AsNoTracking()
             .Where(anime => (anime.AniListId != null && relatedAniListIds.Contains(anime.AniListId.Value)) || (anime.MALId != null && relatedMalIds.Contains(anime.MALId.Value)))
             .Select(anime => new { anime.MALId, anime.AniListId, anime.Title }).ToListAsync(ct);
 
-        var old = await db.CachedAnimeRelations.Where(item => item.RootMalId == root.MALId.Value).ToListAsync(ct);
+        var old = await db.CachedAnimeRelations.Where(item => item.RootMalId == rootMalId).ToListAsync(ct);
         db.CachedAnimeRelations.RemoveRange(old);
         var links = new HashSet<(int MalId, string Type)>();
+        var now = DateTime.UtcNow;
         void AddLink(int? malId, string relationType, string name)
         {
             relationType = NormalizeRelationType(relationType);
-            if (malId is not > 0 || malId == root.MALId || !links.Add((malId.Value, relationType))) return;
-            db.CachedAnimeRelations.Add(new CachedAnimeRelation { RootMalId = root.MALId.Value, RelatedMalId = malId.Value, RelationType = relationType, Name = name, CachedAt = DateTime.UtcNow });
+            if (malId is not > 0 || malId == rootMalId || !links.Add((malId.Value, relationType))) return;
+            db.CachedAnimeRelations.Add(new CachedAnimeRelation { RootMalId = rootMalId, RelatedMalId = malId.Value, RelationType = relationType, Name = name, CachedAt = now });
         }
         foreach (var relation in aniListRelations)
         {
-            var saved = local.FirstOrDefault(item => item.AniListId == relation.Anime.AniListId);
-            AddLink(saved?.MALId, relation.RelationType, saved?.Title ?? relation.Anime.Title);
+            var saved = local.FirstOrDefault(item => item.AniListId == relation.AniListId)
+                        ?? (relation.MalId is > 0 ? local.FirstOrDefault(item => item.MALId == relation.MalId) : null);
+            AddLink(saved?.MALId, relation.RelationType, saved?.Title ?? relation.Title);
         }
         foreach (var relation in jikanRelations)
         {
@@ -291,7 +360,6 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
             AddLink(saved?.MALId, relation.RelationType, saved?.Title ?? relation.Name);
         }
         await db.SaveChangesAsync(ct);
-        return links.Count;
     }
 
     private static string NormalizeRelationType(string value)
