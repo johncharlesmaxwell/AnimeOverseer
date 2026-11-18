@@ -162,11 +162,10 @@ public class SyncJobRunnerService(
         {
             var settings = await EnglishNameSettings.LoadAsync(db, ct);
             if (!settings.Enabled) return;
-            // Only the anime this job touched can have new source names; a full sweep runs
-            // from the name review page when the settings change.
-            var syncedIds = SyncedIds(job);
-            if (syncedIds.Count == 0) return;
-            var result = await services.GetRequiredService<AnimeReviewService>().ApplyEnglishNamePrecheckAsync(settings, ct, syncedIds);
+            // A full sweep runs from the name review page when the settings change.
+            var touchedIds = await AnimeWithNewSourceNamesAsync(db, job, ct);
+            if (touchedIds.Count == 0) return;
+            var result = await services.GetRequiredService<AnimeReviewService>().ApplyEnglishNamePrecheckAsync(settings, ct, touchedIds);
             if (result.Total + result.ReturnedToReview == 0) return;
             db.SyncJobLogs.Add(new SyncJobLog
             {
@@ -183,10 +182,28 @@ public class SyncJobRunnerService(
         }
     }
 
-    private static List<int> SyncedIds(SyncJob job)
+    /// <summary>
+    /// The anime whose source names a job may have changed, so the pre-check only has to
+    /// look at those. The job's synced IDs alone are not enough: the per-anime jobs
+    /// (recommendations, relations) record the anime they started from, not the titles
+    /// they imported, so every anime with a source title written since the job started
+    /// is included too.
+    /// </summary>
+    private static async Task<HashSet<int>> AnimeWithNewSourceNamesAsync(AnimeDbContext db, SyncJob job, CancellationToken ct)
+    {
+        var ids = SyncedIds(job);
+        if (job.StartedAt is DateTime startedAt)
+            ids.UnionWith(await db.AnimeSourceTitles.AsNoTracking()
+                .Where(title => title.UpdatedAt >= startedAt)
+                .Select(title => title.AnimeId)
+                .ToListAsync(ct));
+        return ids;
+    }
+
+    private static HashSet<int> SyncedIds(SyncJob job)
     {
         if (string.IsNullOrWhiteSpace(job.SyncedAnimeIds)) return [];
-        try { return System.Text.Json.JsonSerializer.Deserialize<List<int>>(job.SyncedAnimeIds) ?? []; }
+        try { return System.Text.Json.JsonSerializer.Deserialize<HashSet<int>>(job.SyncedAnimeIds) ?? []; }
         catch (System.Text.Json.JsonException) { return []; }
     }
 
