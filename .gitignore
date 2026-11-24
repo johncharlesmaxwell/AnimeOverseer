@@ -31,3 +31,6 @@
 /AnimeOverseer.Server/runtimes/
 /AnimeOverseer.Server/web.config
 /.buildcheck/Debug/net10.0
+
+# Data Protection keys (sign-in cookie encryption) created beside the database
+/AnimeOverseer.Server/dataprotection-keys/

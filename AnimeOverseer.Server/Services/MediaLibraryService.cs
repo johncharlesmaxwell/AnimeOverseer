@@ -121,8 +121,9 @@ public class MediaLibraryService(IServiceScopeFactory scopeFactory, IHttpClientF
             var key = await settings.GetAsync("sonarr.apikey");
             if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key)) return;
 
-            url = NormalizeUrl(url);
-            using var client = httpClientFactory.CreateClient();
+            url = IntegrationUrl.NormalizeOrNull(url);
+            if (url is null) return;
+            using var client = httpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
             client.Timeout = TimeSpan.FromSeconds(15);
             client.DefaultRequestHeaders.Add("X-Api-Key", key);
 
@@ -145,8 +146,9 @@ public class MediaLibraryService(IServiceScopeFactory scopeFactory, IHttpClientF
             var key = await settings.GetAsync("radarr.apikey");
             if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key)) return;
 
-            url = NormalizeUrl(url);
-            using var client = httpClientFactory.CreateClient();
+            url = IntegrationUrl.NormalizeOrNull(url);
+            if (url is null) return;
+            using var client = httpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
             client.Timeout = TimeSpan.FromSeconds(15);
             client.DefaultRequestHeaders.Add("X-Api-Key", key);
 
@@ -161,12 +163,4 @@ public class MediaLibraryService(IServiceScopeFactory scopeFactory, IHttpClientF
         catch { /* silently ignore */ }
     }
 
-    private static string NormalizeUrl(string url)
-    {
-        url = url.Trim().TrimEnd('/');
-        if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-            !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            url = "http://" + url;
-        return url;
-    }
 }

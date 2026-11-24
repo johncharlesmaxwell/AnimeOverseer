@@ -17,6 +17,17 @@
         "ConnectionStrings__DefaultConnection": "Data Source=C:/Users/John/AppData/Local/Temp/claude/07870ae4c7e6da6e/3e9560ea-10c3-48b7-94c7-2c6d743e5a7c/scratchpad/verify.db"
       },
       "port": 5055
+    },
+    {
+      "name": "server-auth-verify",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "AnimeOverseer.Server", "--no-build", "--no-launch-profile"],
+      "env": {
+        "ASPNETCORE_URLS": "http://localhost:5066",
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "ConnectionStrings__DefaultConnection": "Data Source=C:/Users/John/AppData/Local/Temp/claude/3d6bb24c04c7fabe/f306fe25-cec6-43db-99e3-0c44b638a0b9/scratchpad/authverify/verify.db"
+      },
+      "port": 5066
     }
   ]
 }

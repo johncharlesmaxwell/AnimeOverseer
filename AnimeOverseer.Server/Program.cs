@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using AnimeOverseer.Server;
 using AnimeOverseer.Server.BackgroundServices;
@@ -17,6 +19,13 @@ builder.Services.AddDbContext<AnimeDbContext>(options =>
         .AddInterceptors(sqlitePragmas));
 builder.Services.AddMemoryCache();
 
+// Sign-in cookies are encrypted with Data Protection keys. Keep them beside the database so a container
+// update (which replaces everything outside the data volume) does not sign everyone out.
+builder.Services.AddDataProtection()
+    .SetApplicationName("AnimeOverseer")
+    .PersistKeysToFileSystem(new DirectoryInfo(DataProtectionKeyDirectory(builder)));
+builder.Services.AddAnimeOverseerAuth();
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowReactApp", policy =>
@@ -27,6 +36,9 @@ builder.Services.AddCors(options =>
     });
 });
 
+// Calls that carry a media-server API key never follow redirects; see IntegrationUrl.HttpClientName.
+builder.Services.AddHttpClient(IntegrationUrl.HttpClientName)
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient<AniListApiService>();
 builder.Services.AddHttpClient<JikanApiService>();
 builder.Services.AddHttpClient<MyAnimeListApiService>();
@@ -58,10 +70,16 @@ if (app.Environment.IsDevelopment())
     app.UseDeveloperExceptionPage();
 }
 
+// Static files (styles, scripts, cached cover art) stay public; everything after the gate needs a
+// signed-in user or a request from a trusted network.
 app.UseStaticFiles();
 app.UseCors("AllowReactApp");
+app.UseAuthentication();
+app.UseMiddleware<AccessGateMiddleware>();
+app.UseRateLimiter();
 app.UseAntiforgery();
 app.UseAuthorization();
+app.MapAuthEndpoints();
 app.MapControllers();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
@@ -83,8 +101,23 @@ using (var scope = app.Services.CreateScope())
         await db.SaveChangesAsync();
     }
 
+    await scope.ServiceProvider.GetRequiredService<AuthService>().SeedFromConfigurationAsync();
+
     var env = scope.ServiceProvider.GetRequiredService<IWebHostEnvironment>();
     Directory.CreateDirectory(Path.Combine(env.WebRootPath, "images", "cache"));
 }
 
 app.Run();
+
+static string DataProtectionKeyDirectory(WebApplicationBuilder builder)
+{
+    var configured = builder.Configuration["DataProtection:KeyDirectory"];
+    if (!string.IsNullOrWhiteSpace(configured)) return configured;
+
+    var dataSource = new SqliteConnectionStringBuilder(
+        builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=animeoverseer.db").DataSource;
+    var databasePath = string.IsNullOrWhiteSpace(dataSource) || dataSource == ":memory:"
+        ? Path.Combine(builder.Environment.ContentRootPath, "animeoverseer.db")
+        : Path.IsPathFullyQualified(dataSource) ? dataSource : Path.Combine(builder.Environment.ContentRootPath, dataSource);
+    return Path.Combine(Path.GetDirectoryName(databasePath)!, "dataprotection-keys");
+}

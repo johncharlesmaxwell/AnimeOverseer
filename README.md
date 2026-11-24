@@ -144,7 +144,13 @@ dotnet ef migrations add <MigrationName> --project AnimeOverseer.Server
 
 The container listens on port `7272` and runs as a non-root user. Mount persistent storage at `/app/data` and `/app/wwwroot/images/cache`; the included Compose file already does this.
 
-AnimeOverseer currently has no built-in user authentication. Run it on a trusted network or place it behind an authenticated reverse proxy before exposing it outside your network.
+### Signing in
+
+AnimeOverseer has a single administrator account. On first start, open the app from your local network (directly, not through a reverse proxy) and create the account on the setup page. On a server you can only reach remotely, set `Auth__Username` and `Auth__Password` as environment variables instead; they are used only when no account exists yet.
+
+Under **Settings → Security** you can change the password and choose to skip sign-in for requests from your local network (private addresses such as `192.168.x.x`), plus any extra IP ranges you list, such as a VPN or Tailscale range. Requests that carry proxy headers (`X-Forwarded-For` and similar) always need a sign-in, because their source address is the proxy's. If your reverse proxy does not add those headers, its visitors will look local, so leave the bypass off in that case.
+
+Sign-in cookies are encrypted with keys stored in a `dataprotection-keys` folder next to the database (`/app/data` in the container), so updating the container does not sign you out.
 
 ## License
 

@@ -11,6 +11,9 @@
     <Content Remove="wwwroot\_framework\**" />
     <Content Remove="wwwroot\**\*.br" />
     <Content Remove="wwwroot\**\*.gz" />
+    <!-- Runtime secrets created beside the local database; never ship them. -->
+    <Content Remove="dataprotection-keys\**" />
+    <None Remove="dataprotection-keys\**" />
 
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="9.0.12" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.7">
