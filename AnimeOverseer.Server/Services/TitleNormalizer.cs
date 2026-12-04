@@ -324,6 +324,20 @@ public static class TitleNormalizer
         return (string.Join(' ', tokens[..start]), label.ToInstallment());
     }
 
+    /// <summary>
+    /// The trailing number of a title that has no explicit season label, read as a season:
+    /// "Cyberpunk: Edgerunners 2" gives ("cyberpunk edgerunners", 2) and "Bumpkin III" gives
+    /// ("bumpkin", 3). Only 2 to 20 and multi-letter numerals count, so "Mob Psycho 100" and
+    /// "Gundam X" are names. Null when the title ends in no such number.
+    /// </summary>
+    public static (string Base, int Season)? SplitBareSequelNumber(string? title)
+    {
+        var tokens = Words(title);
+        var spans = FindLabels(tokens);
+        if (tokens.Length < 2 || spans.Count > 0 || tokens[^1].Length == 1 && char.IsLetter(tokens[^1][0])) return null;
+        return BareTrailingNumber(tokens, spans) is int season ? (string.Join(' ', tokens[..^1]), season) : null;
+    }
+
     /// <summary>True when <paramref name="text"/> is only an explicit season label.</summary>
     public static bool IsSeasonIndicator(string text) => SplitSeasonSuffix(text) is { Base.Length: 0, Label: not null };
 
@@ -410,12 +424,24 @@ public static class TitleNormalizer
             return new LabelSpan(index, index + 1, LabelKind.Season, int.Parse(shortSeason.Groups[1].Value, CultureInfo.InvariantCulture));
         if (token == "s" && index == tokens.Length - 2 && Digits(next!) is int shortNumber)
             return new LabelSpan(index, index + 2, LabelKind.Season, shortNumber);
-        // Native titles: 第2期 (season 2), 第2クール (part 2).
+        // Native titles: 第2期 or 第三期 (season 2, 3), 第2クール (part 2).
         var native = NativeLabel.Match(token);
-        if (native.Success)
-            return new LabelSpan(index, index + 1, native.Groups[2].Value == "期" ? LabelKind.Season : LabelKind.Part,
-                int.Parse(native.Groups[1].Value, CultureInfo.InvariantCulture));
+        if (native.Success && NativeNumber(native.Groups[1].Value) is int nativeNumber)
+            return new LabelSpan(index, index + 1, native.Groups[2].Value == "期" ? LabelKind.Season : LabelKind.Part, nativeNumber);
         return null;
+    }
+
+    /// <summary>"2" or a kanji numeral up to 99 ("三", "十二", "二十") as a number.</summary>
+    private static int? NativeNumber(string text)
+    {
+        if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var digits)) return digits > 0 ? digits : null;
+        const string kanji = "一二三四五六七八九";
+        var ten = text.IndexOf('十');
+        if (ten < 0) return text.Length == 1 && kanji.IndexOf(text[0]) is >= 0 and var unit ? unit + 1 : null;
+        var tens = ten == 0 ? 1 : ten == 1 && kanji.IndexOf(text[0]) is >= 0 and var t ? t + 1 : -1;
+        var rest = text[(ten + 1)..];
+        var ones = rest.Length == 0 ? 0 : rest.Length == 1 && kanji.IndexOf(rest[0]) is >= 0 and var o ? o + 1 : -1;
+        return tens < 0 || ones < 0 ? null : tens * 10 + ones;
     }
 
     private static LabelKind KindOf(string word) => word == "season" ? LabelKind.Season : LabelKind.Part;
@@ -440,7 +466,7 @@ public static class TitleNormalizer
     private static readonly Regex JoinedLabel = new(@"^(season|part|cour)([0-9]{1,2})$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex NumericOrdinal = new(@"^([0-9]{1,2})(?:st|nd|rd|th)$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex ShortSeason = new(@"^s([0-9]{1,2})$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex NativeLabel = new(@"^第?([0-9]{1,2})(期|クール)$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex NativeLabel = new(@"^第?([0-9]{1,2}|[一二三四五六七八九十]{1,3})(期|クール)$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static string NormalizeToken(string token) => token switch
     {

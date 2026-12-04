@@ -120,6 +120,46 @@ public class SeasonLabelTests
         Assert.True(library.ContainsExact(" blue lock "));
     }
 
+    [Theory]
+    [InlineData("Cyberpunk: Edgerunners", "Cyberpunk: Edgerunners 2")]
+    [InlineData("Cyberpunk: Edgerunners", "Cyberpunk Edgerunners II")]
+    [InlineData("From Old Country Bumpkin to Master Swordsman", "From Old Country Bumpkin to Master Swordsman III")]
+    [InlineData("Frieren", "Frieren 2")]
+    public void Sonarr_reads_a_bare_trailing_number_as_a_later_season(string library, string anime)
+    {
+        Assert.True(MediaLibraryService.TitlesMatch(library, anime, bareSequelNumbers: true));
+        Assert.True(new MediaLibraryService.LibraryTitles([library], bareSequelNumbers: true).Matches(Anime(anime, null)));
+    }
+
+    [Theory]
+    [InlineData("Frieren Season 3", "Frieren 2")]
+    [InlineData("Mob Psycho", "Mob Psycho 100")]
+    [InlineData("Mobile Suit Gundam", "Mobile Suit Gundam X")]
+    [InlineData("Naruto", "Naruto Shippuden")]
+    public void Sonarr_bare_numbers_still_reject_other_names_and_seasons(string library, string anime)
+    {
+        Assert.False(MediaLibraryService.TitlesMatch(library, anime, bareSequelNumbers: true));
+        Assert.False(new MediaLibraryService.LibraryTitles([library], bareSequelNumbers: true).Matches(Anime(anime, null)));
+    }
+
+    [Fact]
+    public void A_numbered_movie_is_not_a_season_of_the_series()
+    {
+        var sonarr = new MediaLibraryService.LibraryTitles(["Cyberpunk: Edgerunners"], bareSequelNumbers: true);
+        var movie = Anime("Cyberpunk: Edgerunners 2", null);
+        movie.Type = "Movie";
+
+        Assert.False(sonarr.Matches(movie));
+        Assert.False(new MediaLibraryService.LibraryTitles(["Cyberpunk: Edgerunners"]).Matches(Anime("Cyberpunk: Edgerunners 2", null)));
+    }
+
+    [Theory]
+    [InlineData("片田舎のおっさん、剣聖になる 第三期", 3)]
+    [InlineData("作品 第十二期", 12)]
+    [InlineData("作品 第二十期", 20)]
+    public void Kanji_numbered_native_seasons_are_read(string title, int season)
+        => Assert.Equal(season, TitleNormalizer.InstallmentOf(title).Season);
+
     private static Anime Anime(string title, string? original)
         => new() { Title = title, OriginalTitle = original, StartDate = Spring2026, Type = "TV", Episodes = 12 };
 }
