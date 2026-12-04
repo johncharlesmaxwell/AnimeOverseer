@@ -865,6 +865,40 @@ img {
     cursor: pointer;
 }
 
+.tri-toggle {
+    display: inline-flex;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    background: var(--bg-primary);
+}
+
+.tri-option {
+    padding: 0.35rem 0.75rem;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.tri-option + .tri-option {
+    border-left: 1px solid var(--border-color);
+}
+
+.tri-option:hover {
+    background: var(--bg-card-hover);
+    color: var(--text-primary);
+}
+
+.tri-option.active {
+    background: var(--accent);
+    color: #fff;
+}
+
 /* --- Buttons --- */
 .btn {
     display: inline-flex;
