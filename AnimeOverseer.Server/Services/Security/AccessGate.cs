@@ -67,6 +67,8 @@ public static class AuthEndpoints
         services.AddScoped<AuthService>();
         services.AddCascadingAuthenticationState();
         services.AddAuthorization();
+        // Secure over HTTPS (including behind a TLS proxy, see Program.cs); plain-HTTP LAN use keeps working.
+        services.AddAntiforgery(options => options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest);
         services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(options =>
             {

@@ -36,6 +36,26 @@ public static class NetworkAccess
     public static bool HasForwardingHeaders(IHeaderDictionary headers)
         => ForwardingHeaders.Any(headers.ContainsKey);
 
+    /// <summary>
+    /// True when a reverse proxy says the visitor reached it over HTTPS (<c>X-Forwarded-Proto: https</c> or
+    /// <c>Forwarded: proto=https</c>). Used only to mark cookies Secure: a visitor who fakes the header on a
+    /// plain-HTTP connection only stops their own browser from sending the cookie back.
+    /// </summary>
+    public static bool ForwardedOverHttps(IHeaderDictionary headers)
+    {
+        var proto = headers["X-Forwarded-Proto"].ToString();
+        if (!string.IsNullOrEmpty(proto))
+            return string.Equals(proto.Split(',')[0].Trim(), "https", StringComparison.OrdinalIgnoreCase);
+
+        var forwarded = headers["Forwarded"].ToString();
+        if (string.IsNullOrEmpty(forwarded)) return false;
+        // The first element describes the hop nearest the visitor.
+        return forwarded.Split(',')[0].Split(';')
+            .Select(part => part.Trim())
+            .Any(part => string.Equals(part, "proto=https", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(part, "proto=\"https\"", StringComparison.OrdinalIgnoreCase));
+    }
+
     /// <summary>True for a request made straight to the app from a private address (no proxy in between).</summary>
     public static bool IsDirectPrivateRequest(IPAddress? remoteAddress, IHeaderDictionary headers)
         => !HasForwardingHeaders(headers) && IsPrivate(remoteAddress);

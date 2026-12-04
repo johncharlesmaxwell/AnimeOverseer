@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using Xunit;
 using System.Net;
 using System.Security.Claims;
@@ -132,7 +133,7 @@ public class ReturnUrlTests
 public class AuthServiceTests : SqliteIntegrationTestBase
 {
     private AuthService CreateAuth(Dictionary<string, string?>? config = null)
-        => new(new SettingsService(CreateDb(), new MemoryCache(new MemoryCacheOptions())),
+        => new(new SettingsService(CreateDb(), new MemoryCache(new MemoryCacheOptions()), new EphemeralDataProtectionProvider()),
             new ConfigurationBuilder().AddInMemoryCollection(config ?? []).Build());
 
     [Fact]
@@ -205,6 +206,75 @@ public class AuthServiceTests : SqliteIntegrationTestBase
         Assert.NotNull(await auth.SignInAsync("owner", "from-env-var"));
     }
 
+    private static readonly Dictionary<string, string?> ResetConfig = new() { ["Auth:Reset"] = "true" };
+
+    [Fact]
+    public async Task ResetDeletesAccountEndsSessionsAndKeepsAccessOptions()
+    {
+        var auth = CreateAuth();
+        await auth.CreateAccountAsync("admin", "password1", "password1");
+        await auth.SaveAccessOptionsAsync(true, "100.64.0.0/10");
+        var oldSession = (await auth.SignInAsync("admin", "password1"))!;
+
+        var reset = CreateAuth(ResetConfig);
+        Assert.Equal(AccountResetResult.Reset, await reset.ApplyConfiguredResetAsync());
+
+        Assert.False(await reset.HasAccountAsync());
+        Assert.False(await reset.IsSessionCurrentAsync(oldSession));
+        Assert.Null(await reset.SignInAsync("admin", "password1"));
+        Assert.True((await reset.GetAccessOptionsAsync()).BypassLocalNetwork);
+
+        Assert.Null(await reset.CreateAccountAsync("newowner", "password2", "password2"));
+        Assert.False(await reset.IsSessionCurrentAsync(oldSession));
+    }
+
+    [Fact]
+    public async Task ResetLeftSetDoesNotWipeTheNewAccountOnLaterStarts()
+    {
+        Assert.Equal(AccountResetResult.Reset, await CreateAuth(ResetConfig).ApplyConfiguredResetAsync());
+        await CreateAuth().CreateAccountAsync("admin", "password1", "password1");
+
+        var restarted = CreateAuth(ResetConfig);
+        Assert.Equal(AccountResetResult.AlreadyApplied, await restarted.ApplyConfiguredResetAsync());
+        Assert.NotNull(await restarted.SignInAsync("admin", "password1"));
+    }
+
+    [Fact]
+    public async Task StartingWithoutResetRearmsIt()
+    {
+        await CreateAuth(ResetConfig).ApplyConfiguredResetAsync();
+        await CreateAuth().CreateAccountAsync("admin", "password1", "password1");
+
+        Assert.Equal(AccountResetResult.NotRequested, await CreateAuth().ApplyConfiguredResetAsync());
+        Assert.Equal(AccountResetResult.Reset, await CreateAuth(ResetConfig).ApplyConfiguredResetAsync());
+        Assert.False(await CreateAuth().HasAccountAsync());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("false")]
+    [InlineData("yes")]
+    public async Task ResetOnlyRunsWhenExplicitlyTrue(string? value)
+    {
+        var auth = CreateAuth();
+        await auth.CreateAccountAsync("admin", "password1", "password1");
+        Assert.Equal(AccountResetResult.NotRequested, await CreateAuth(new() { ["Auth:Reset"] = value }).ApplyConfiguredResetAsync());
+        Assert.True(await CreateAuth().HasAccountAsync());
+    }
+
+    [Fact]
+    public async Task ResetWithCredentialsReplacesTheAccount()
+    {
+        await CreateAuth().CreateAccountAsync("admin", "password1", "password1");
+
+        var auth = CreateAuth(new() { ["Auth:Reset"] = "true", ["Auth:Username"] = "owner", ["Auth:Password"] = "from-env-var" });
+        await auth.ApplyConfiguredResetAsync();
+        await auth.SeedFromConfigurationAsync();
+
+        Assert.Null(await auth.SignInAsync("admin", "password1"));
+        Assert.NotNull(await auth.SignInAsync("owner", "from-env-var"));
+    }
+
     [Fact]
     public async Task SavesAndAppliesAccessOptions()
     {
@@ -224,7 +294,7 @@ public class AccessGateTests : SqliteIntegrationTestBase
 {
     private async Task<(AuthService Auth, Func<HttpContext, Task<bool>> Run)> CreateGateAsync(bool withAccount, bool bypass = false)
     {
-        var auth = new AuthService(new SettingsService(CreateDb(), new MemoryCache(new MemoryCacheOptions())), new ConfigurationBuilder().Build());
+        var auth = new AuthService(new SettingsService(CreateDb(), new MemoryCache(new MemoryCacheOptions()), new EphemeralDataProtectionProvider()), new ConfigurationBuilder().Build());
         if (withAccount) await auth.CreateAccountAsync("admin", "password1", "password1");
         await auth.SaveAccessOptionsAsync(bypass, null);
 

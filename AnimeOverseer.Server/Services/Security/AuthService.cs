@@ -8,6 +8,8 @@ namespace AnimeOverseer.Server.Services;
 
 public sealed record AccessOptions(bool BypassLocalNetwork, string TrustedNetworks);
 
+public enum AccountResetResult { NotRequested, Reset, AlreadyApplied }
+
 /// <summary>
 /// The single administrator account and the "no sign-in needed from these networks" options.
 /// Everything is stored in AppSettings; the password is kept only as an ASP.NET Core Identity hash.
@@ -19,6 +21,7 @@ public class AuthService(SettingsService settings, IConfiguration configuration)
     public const string StampKey = "auth.stamp";
     public const string BypassLocalNetworkKey = "auth.bypassLocalNetwork";
     public const string TrustedNetworksKey = "auth.trustedNetworks";
+    public const string ResetAppliedKey = "auth.resetApplied";
     public const string StampClaim = "ao:stamp";
 
     public const int MinimumPasswordLength = 8;
@@ -33,6 +36,36 @@ public class AuthService(SettingsService settings, IConfiguration configuration)
     public async Task<bool> HasAccountAsync() => !string.IsNullOrEmpty(await settings.GetAsync(PasswordHashKey));
 
     public Task<string?> GetUsernameAsync() => settings.GetAsync(UsernameKey);
+
+    /// <summary>
+    /// Handles Auth:Reset (the Auth__Reset env var). The first start with it set deletes the account and ends every
+    /// session; later starts with it still set do nothing, so forgetting to remove it cannot repeatedly wipe the account
+    /// and reopen the setup page. A start without it re-arms the reset. Access options are kept.
+    /// </summary>
+    public async Task<AccountResetResult> ApplyConfiguredResetAsync()
+    {
+        var requested = bool.TryParse(configuration["Auth:Reset"], out var reset) && reset;
+        var alreadyApplied = !string.IsNullOrEmpty(await settings.GetAsync(ResetAppliedKey));
+
+        if (!requested)
+        {
+            if (alreadyApplied) await settings.SetAsync(ResetAppliedKey, null);
+            return AccountResetResult.NotRequested;
+        }
+
+        if (alreadyApplied) return AccountResetResult.AlreadyApplied;
+
+        await AccountLock.WaitAsync();
+        try
+        {
+            await settings.SetAsync(UsernameKey, null);
+            await settings.SetAsync(PasswordHashKey, null);
+            await settings.SetAsync(StampKey, null);
+            await settings.SetAsync(ResetAppliedKey, DateTime.UtcNow.ToString("O"));
+        }
+        finally { AccountLock.Release(); }
+        return AccountResetResult.Reset;
+    }
 
     /// <summary>Creates the account from Auth:Username / Auth:Password (e.g. Auth__Username env vars) when none exists.</summary>
     public async Task SeedFromConfigurationAsync()

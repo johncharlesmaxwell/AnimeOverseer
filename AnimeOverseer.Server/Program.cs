@@ -72,6 +72,15 @@ if (app.Environment.IsDevelopment())
 
 // Static files (styles, scripts, cached cover art) stay public; everything after the gate needs a
 // signed-in user or a request from a trusted network.
+// Behind a TLS reverse proxy the app itself sees plain HTTP. Taking the proxy's word for the scheme makes the
+// sign-in and antiforgery cookies Secure there. Only the scheme is taken: the remote address is left alone
+// so local-network trust still treats proxied requests as remote (see NetworkAccess).
+app.Use((context, next) =>
+{
+    if (!context.Request.IsHttps && NetworkAccess.ForwardedOverHttps(context.Request.Headers))
+        context.Request.Scheme = Uri.UriSchemeHttps;
+    return next(context);
+});
 app.UseStaticFiles();
 app.UseCors("AllowReactApp");
 app.UseAuthentication();
@@ -101,7 +110,25 @@ using (var scope = app.Services.CreateScope())
         await db.SaveChangesAsync();
     }
 
-    await scope.ServiceProvider.GetRequiredService<AuthService>().SeedFromConfigurationAsync();
+    var settingsLogger = scope.ServiceProvider.GetRequiredService<ILogger<SettingsService>>();
+    var (encryptedSecrets, unreadableSecrets) = await scope.ServiceProvider.GetRequiredService<SettingsService>().EncryptStoredSecretsAsync();
+    if (encryptedSecrets > 0)
+        settingsLogger.LogInformation("Encrypted {Count} saved API keys and tokens that were stored as plain text.", encryptedSecrets);
+    if (unreadableSecrets > 0)
+        settingsLogger.LogWarning("{Count} saved API keys or tokens cannot be decrypted because the Data Protection keys changed. Enter them again in Settings.", unreadableSecrets);
+
+    var authService = scope.ServiceProvider.GetRequiredService<AuthService>();
+    var startupLogger = scope.ServiceProvider.GetRequiredService<ILogger<AuthService>>();
+    switch (await authService.ApplyConfiguredResetAsync())
+    {
+        case AccountResetResult.Reset:
+            startupLogger.LogWarning("Auth__Reset is set: the account was deleted and every session signed out. Create a new account on the setup page, then remove Auth__Reset.");
+            break;
+        case AccountResetResult.AlreadyApplied:
+            startupLogger.LogWarning("Auth__Reset is still set but was already applied, so it was ignored. Remove it; to reset again, start once without it and then with it.");
+            break;
+    }
+    await authService.SeedFromConfigurationAsync();
 
     var env = scope.ServiceProvider.GetRequiredService<IWebHostEnvironment>();
     Directory.CreateDirectory(Path.Combine(env.WebRootPath, "images", "cache"));

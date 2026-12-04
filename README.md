@@ -150,7 +150,19 @@ AnimeOverseer has a single administrator account. On first start, open the app f
 
 Under **Settings → Security** you can change the password and choose to skip sign-in for requests from your local network (private addresses such as `192.168.x.x`), plus any extra IP ranges you list, such as a VPN or Tailscale range. Requests that carry proxy headers (`X-Forwarded-For` and similar) always need a sign-in, because their source address is the proxy's. If your reverse proxy does not add those headers, its visitors will look local, so leave the bypass off in that case.
 
+#### Resetting the account
+
+If you forget the password, set `Auth__Reset=true` (for example under `environment:` in `docker-compose.yml`) and restart. On startup the account is deleted and every session is signed out; your Security settings are kept. Open the app from your local network and create a new account on the setup page, or also set `Auth__Username` and `Auth__Password` to create it straight away. Then remove `Auth__Reset` and restart.
+
+Until the new account is created, anyone who can reach the setup page from your local network could create it, so finish setup straight after restarting. The reset runs only once: if `Auth__Reset` is left set, later restarts ignore it and log a warning. To reset again, start once without it and then with it.
+
 Sign-in cookies are encrypted with keys stored in a `dataprotection-keys` folder next to the database (`/app/data` in the container), so updating the container does not sign you out.
+
+### Encryption
+
+- **Saved API keys and tokens** (Sonarr, Radarr, Plex, Jellyfin, AnimeSchedule, OAuth client secrets and tokens) are encrypted with the same keys before they are written to the database, so a copy of the database alone does not reveal them. Keys saved by older versions are encrypted on the next start. Back up `dataprotection-keys` together with the database: if the keys are lost, the saved API keys and tokens cannot be decrypted and must be entered again in Settings (the startup log says so).
+- **HTTPS** is not served by the app itself; put it behind a reverse proxy that terminates TLS. When the proxy sends `X-Forwarded-Proto: https` (Caddy, Traefik, nginx and Nginx Proxy Manager do by default), the sign-in cookie is marked `Secure`. For protection against future quantum attacks on recorded traffic, use a proxy whose TLS offers the hybrid `X25519MLKEM768` key exchange (for example Caddy 2.10+, or nginx built with OpenSSL 3.5+).
+- **Outbound calls** to AniList, MyAnimeList, Jikan and the others use the container's OpenSSL 3.5 (Ubuntu 26.04 base image), which negotiates `X25519MLKEM768` with servers that support it.
 
 ## License
 
