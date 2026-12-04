@@ -970,6 +970,131 @@ img {
     color: #66bb6a;
 }
 
+.collection-menu {
+    position: relative;
+}
+
+.btn-collection {
+    background: var(--bg-secondary);
+    color: var(--accent-light);
+    border: 1px solid var(--accent);
+    padding: 8px 16px;
+    font-size: 0.9rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.btn-collection:hover {
+    background: rgba(139, 92, 246, 0.15);
+    color: var(--text-primary);
+}
+
+.collection-menu-caret {
+    font-size: 0.75rem;
+}
+
+.collection-menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+}
+
+.collection-menu-panel {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 41;
+    width: 300px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-lg);
+    padding: 0.5rem;
+}
+
+.collection-menu-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 260px;
+    overflow-y: auto;
+}
+
+.collection-menu-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    padding: 0.5rem 0.6rem;
+    font-size: 0.9rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.collection-menu-item:hover:not(:disabled) {
+    background: var(--bg-tertiary);
+}
+
+.collection-menu-item.member {
+    color: var(--accent-light);
+}
+
+.collection-menu-check {
+    width: 1rem;
+    flex-shrink: 0;
+}
+
+.collection-menu-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.collection-menu-item small {
+    color: var(--text-muted);
+}
+
+.collection-menu-empty,
+.collection-menu-message {
+    margin: 0.25rem 0.5rem;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.collection-menu-create {
+    display: flex;
+    gap: 0.5rem;
+    border-top: 1px solid var(--border-color);
+    margin-top: 0.5rem;
+    padding-top: 0.5rem;
+}
+
+.collection-menu-create input {
+    flex: 1;
+    min-width: 0;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    font-size: 0.9rem;
+}
+
+.collection-menu-create input:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.collection-menu-create .btn {
+    padding: 6px 12px;
+}
+
 .request-result {
     font-size: 0.85rem;
     align-self: center;
