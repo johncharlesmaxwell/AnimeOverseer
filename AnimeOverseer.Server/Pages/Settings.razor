@@ -97,6 +97,10 @@
                 <textarea class="form-input" rows="8" style="display:block;width:100%;margin-top:.35rem" @bind="_nsfwThemes"></textarea>
             </label>
         </div>
+        <label style="display:flex;gap:.5rem;align-items:flex-start;margin-top:1rem;color:#ddd">
+            <input type="checkbox" style="margin-top:.3rem" @bind="_nsfwCollectionDefault" />
+            <span>Exclude NSFW from new collections<br /><small style="color:#aaa">New collections start with filters that leave out these genres and themes. You can still remove them while creating the collection; existing collections are not changed.</small></span>
+        </label>
         <div style="display:flex;gap:.5rem;align-items:center;margin-top:1rem"><button class="btn btn-primary" @onclick="SaveNsfwFiltersAsync">Save NSFW filters</button><button class="btn btn-secondary" @onclick="RestoreNsfwDefaultsAsync">Restore defaults</button>@if (_nsfwResult is not null) { @TestResultBadge(_nsfwResult) }</div>
     </section>
     }
@@ -710,6 +714,7 @@
     private bool _securitySaving;
     private (bool Ok, string Msg)? _passwordResult, _accessResult;
     private string _nsfwGenres = "", _nsfwThemes = "";
+    private bool _nsfwCollectionDefault;
     private bool _malSaving, _animeScheduleSaving;
     private (bool Ok, string Msg)? _malResult, _animeScheduleResult, _nsfwResult;
 
@@ -875,6 +880,7 @@
             await SettingsService.GetAsync(NsfwFilterSettings.GenreSettingKey), NsfwFilterSettings.DefaultGenres));
         _nsfwThemes = NsfwFilterSettings.ToLines(NsfwFilterSettings.Read(
             await SettingsService.GetAsync(NsfwFilterSettings.ThemeSettingKey), NsfwFilterSettings.DefaultThemes));
+        _nsfwCollectionDefault = NsfwFilterSettings.ReadFlag(await SettingsService.GetAsync(NsfwFilterSettings.CollectionDefaultSettingKey));
     }
 
     private async Task LoadStorageUsageAsync()
@@ -1346,6 +1352,7 @@
         var themes = NsfwFilterSettings.FromLines(_nsfwThemes);
         await SettingsService.SetAsync(NsfwFilterSettings.GenreSettingKey, JsonSerializer.Serialize(genres));
         await SettingsService.SetAsync(NsfwFilterSettings.ThemeSettingKey, JsonSerializer.Serialize(themes));
+        await SettingsService.SetAsync(NsfwFilterSettings.CollectionDefaultSettingKey, _nsfwCollectionDefault.ToString().ToLowerInvariant());
         _nsfwGenres = NsfwFilterSettings.ToLines(genres);
         _nsfwThemes = NsfwFilterSettings.ToLines(themes);
         _nsfwResult = (true, "Saved");

@@ -171,7 +171,19 @@
         currentPage = 1;
         await LoadPageAsync();
     }
-    private void NewCollection() { selected = null; editing = true; editName = editDescription = string.Empty; editType = CollectionType.Manual; editFilters = new(); }
+    private async Task NewCollection()
+    {
+        selected = null; editing = true; editName = editDescription = string.Empty; editType = CollectionType.Manual;
+        editFilters = await DefaultCollectionFiltersAsync();
+    }
+
+    private async Task<FilterState> DefaultCollectionFiltersAsync()
+    {
+        if (!NsfwFilterSettings.ReadFlag(await SettingsService.GetAsync(NsfwFilterSettings.CollectionDefaultSettingKey))) return new();
+        return NsfwFilterSettings.CreateExclusionFilter(
+            NsfwFilterSettings.Read(await SettingsService.GetAsync(NsfwFilterSettings.GenreSettingKey), NsfwFilterSettings.DefaultGenres),
+            NsfwFilterSettings.Read(await SettingsService.GetAsync(NsfwFilterSettings.ThemeSettingKey), NsfwFilterSettings.DefaultThemes));
+    }
     private void EditSelected() { if (selected is null) return; editing = true; editName = selected.Name; editDescription = selected.Description ?? string.Empty; editType = selected.Type; editFilters = CollectionService.Deserialize(selected.FilterJson); }
     private void CancelEdit() { editing = false; if (selected is null) Navigation.NavigateTo("/collections"); }
     private void FiltersChanged() => StateHasChanged();
