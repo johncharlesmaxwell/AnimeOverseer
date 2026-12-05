@@ -1,0 +1,64 @@
+@page "/setup"
+@layout AuthLayout
+@inject AuthService Auth
+@inject NavigationManager Nav
+
+<PageTitle>Create account - AnimeOverseer</PageTitle>
+
+<h1 class="auth-title">Create your account</h1>
+<p class="auth-muted">AnimeOverseer now requires you to sign in. Choose the user name and password for the administrator account.</p>
+
+@if (!_isLocal || Error == "remote")
+{
+    <p class="auth-error" role="alert">
+        For safety, the account can only be created from your local network, by opening AnimeOverseer directly (not through a reverse proxy).
+        Alternatively, set the <code>Auth__Username</code> and <code>Auth__Password</code> environment variables and restart.
+    </p>
+}
+else
+{
+    @if (ErrorMessage is { } message)
+    {
+        <p class="auth-error" role="alert">@message</p>
+    }
+
+    <form method="post" action="/auth/setup" class="auth-form">
+        <AntiforgeryToken />
+        <label>User name
+            <input class="form-input" name="username" autocomplete="username" required autofocus maxlength="64" />
+        </label>
+        <label>Password
+            <input class="form-input" name="password" type="password" autocomplete="new-password" required minlength="@AuthService.MinimumPasswordLength" />
+        </label>
+        <label>Confirm password
+            <input class="form-input" name="confirmPassword" type="password" autocomplete="new-password" required minlength="@AuthService.MinimumPasswordLength" />
+        </label>
+        <label class="auth-check">
+            <input type="checkbox" name="bypassLocalNetwork" />
+            <span>Don’t ask for a password on my local network<br /><small>Anyone on your home network can then use AnimeOverseer without signing in. You can change this later under Settings → Security.</small></span>
+        </label>
+        <button class="btn btn-primary" type="submit">Create account</button>
+    </form>
+}
+
+@code {
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+    [SupplyParameterFromQuery] private string? Error { get; set; }
+    private bool _isLocal;
+
+    private string? ErrorMessage => int.TryParse(Error, out var code) && code >= 0 && code < AuthService.CredentialMessages.Length
+        ? AuthService.CredentialMessages[code]
+        : Error == "failed" ? "The account could not be created." : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (await Auth.HasAccountAsync())
+        {
+            Nav.NavigateTo("/login", forceLoad: true);
+            return;
+        }
+
+        _isLocal = HttpContext is not null
+                   && NetworkAccess.IsDirectPrivateRequest(HttpContext.Connection.RemoteIpAddress, HttpContext.Request.Headers);
+    }
+}

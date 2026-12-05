@@ -1,0 +1,39 @@
+@page "/login"
+@layout AuthLayout
+@inject AuthService Auth
+@inject NavigationManager Nav
+
+<PageTitle>Sign in - AnimeOverseer</PageTitle>
+
+<h1 class="auth-title">Sign in</h1>
+
+@if (Error == "invalid")
+{
+    <p class="auth-error" role="alert">The user name or password is not correct.</p>
+}
+
+<form method="post" action="/auth/login" class="auth-form">
+    <AntiforgeryToken />
+    <input type="hidden" name="returnUrl" value="@AuthEndpoints.SafeReturnUrl(ReturnUrl)" />
+    <label>User name
+        <input class="form-input" name="username" autocomplete="username" required autofocus />
+    </label>
+    <label>Password
+        <input class="form-input" name="password" type="password" autocomplete="current-password" required />
+    </label>
+    <button class="btn btn-primary" type="submit">Sign in</button>
+</form>
+
+@code {
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+    [SupplyParameterFromQuery] private string? ReturnUrl { get; set; }
+    [SupplyParameterFromQuery] private string? Error { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!await Auth.HasAccountAsync())
+            Nav.NavigateTo("/setup", forceLoad: true);
+        else if (HttpContext?.User.Identity?.IsAuthenticated == true)
+            Nav.NavigateTo(AuthEndpoints.SafeReturnUrl(ReturnUrl), forceLoad: true);
+    }
+}

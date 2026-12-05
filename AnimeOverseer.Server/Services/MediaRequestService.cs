@@ -21,9 +21,11 @@ public class MediaRequestService(SettingsService settings, IHttpClientFactory ht
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
             return (false, "Sonarr is not configured. Go to Settings.", null);
 
-        url = NormalizeUrl(url);
+        url = IntegrationUrl.NormalizeOrNull(url);
+        if (url is null)
+            return (false, "Sonarr URL is not valid. Check Settings.", null);
 
-        using var client = httpClientFactory.CreateClient();
+        using var client = httpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
         client.Timeout = TimeSpan.FromSeconds(10);
         client.DefaultRequestHeaders.Add("X-Api-Key", key);
 
@@ -60,9 +62,11 @@ public class MediaRequestService(SettingsService settings, IHttpClientFactory ht
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
             return (false, "Radarr is not configured. Go to Settings.", null);
 
-        url = NormalizeUrl(url);
+        url = IntegrationUrl.NormalizeOrNull(url);
+        if (url is null)
+            return (false, "Radarr URL is not valid. Check Settings.", null);
 
-        using var client = httpClientFactory.CreateClient();
+        using var client = httpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
         client.Timeout = TimeSpan.FromSeconds(10);
         client.DefaultRequestHeaders.Add("X-Api-Key", key);
 
@@ -99,9 +103,11 @@ public class MediaRequestService(SettingsService settings, IHttpClientFactory ht
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
             return (false, "Sonarr is not configured. Go to Settings.");
 
-        url = NormalizeUrl(url);
+        url = IntegrationUrl.NormalizeOrNull(url);
+        if (url is null)
+            return (false, "Sonarr URL is not valid. Check Settings.");
 
-        using var client = httpClientFactory.CreateClient();
+        using var client = httpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
         client.Timeout = TimeSpan.FromSeconds(10);
         client.DefaultRequestHeaders.Add("X-Api-Key", key);
 
@@ -138,9 +144,11 @@ public class MediaRequestService(SettingsService settings, IHttpClientFactory ht
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
             return (false, "Radarr is not configured. Go to Settings.");
 
-        url = NormalizeUrl(url);
+        url = IntegrationUrl.NormalizeOrNull(url);
+        if (url is null)
+            return (false, "Radarr URL is not valid. Check Settings.");
 
-        using var client = httpClientFactory.CreateClient();
+        using var client = httpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
         client.Timeout = TimeSpan.FromSeconds(10);
         client.DefaultRequestHeaders.Add("X-Api-Key", key);
 
@@ -174,9 +182,11 @@ public class MediaRequestService(SettingsService settings, IHttpClientFactory ht
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
             return (false, "Sonarr is not configured. Go to Settings.");
 
-        url = NormalizeUrl(url);
+        url = IntegrationUrl.NormalizeOrNull(url);
+        if (url is null)
+            return (false, "Sonarr URL is not valid. Check Settings.");
 
-        using var client = httpClientFactory.CreateClient();
+        using var client = httpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
         client.Timeout = TimeSpan.FromSeconds(10);
         client.DefaultRequestHeaders.Add("X-Api-Key", key);
 
@@ -222,9 +232,11 @@ public class MediaRequestService(SettingsService settings, IHttpClientFactory ht
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
             return (false, "Radarr is not configured. Go to Settings.");
 
-        url = NormalizeUrl(url);
+        url = IntegrationUrl.NormalizeOrNull(url);
+        if (url is null)
+            return (false, "Radarr URL is not valid. Check Settings.");
 
-        using var client = httpClientFactory.CreateClient();
+        using var client = httpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
         client.Timeout = TimeSpan.FromSeconds(10);
         client.DefaultRequestHeaders.Add("X-Api-Key", key);
 
@@ -312,12 +324,4 @@ public class MediaRequestService(SettingsService settings, IHttpClientFactory ht
         return bool.TryParse(value, out var result) ? result : defaultValue;
     }
 
-    private static string NormalizeUrl(string url)
-    {
-        url = url.Trim().TrimEnd('/');
-        if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-            !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            url = "http://" + url;
-        return url;
-    }
 }

@@ -155,9 +155,9 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         return syncedIds.Distinct().ToList();
     }
 
-    public async Task<List<Anime>> GetTopUpcomingAsync(int skip, int take)
+    public async Task<List<Anime>> GetTopUpcomingAsync(int skip, int take, AnimeScope? scope = null)
     {
-        var ids = await GetTopUpcomingIdsAsync();
+        var ids = await ScopeRankedIdsAsync(await GetTopUpcomingIdsAsync(), scope);
         var pageIds = ids.Skip(skip).Take(take).ToArray();
         if (pageIds.Length == 0) return [];
         var animes = await CardQuery().Where(anime => anime.AniListId != null && pageIds.Contains(anime.AniListId.Value)).ToListAsync();
@@ -165,10 +165,10 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         return animes.OrderBy(anime => order[anime.AniListId!.Value]).ToList();
     }
 
-    public async Task<int> GetTopUpcomingCountAsync() => (await GetTopUpcomingIdsAsync()).Count;
+    public async Task<int> GetTopUpcomingCountAsync(AnimeScope? scope = null) => (await ScopeRankedIdsAsync(await GetTopUpcomingIdsAsync(), scope)).Count;
 
-    public Task<List<Anime>> GetQuickFilterAsync(string preset, int skip, int take) => GetRankedAnimeAsync(preset, skip, take);
-    public async Task<int> GetQuickFilterCountAsync(string preset) => (await GetRankedIdsAsync(preset)).Count;
+    public Task<List<Anime>> GetQuickFilterAsync(string preset, int skip, int take, AnimeScope? scope = null) => GetRankedAnimeAsync(preset, skip, take, scope);
+    public async Task<int> GetQuickFilterCountAsync(string preset, AnimeScope? scope = null) => (await ScopeRankedIdsAsync(await GetRankedIdsAsync(preset), scope)).Count;
 
     public async Task<List<QuickFilterRanking>> GetQuickFilterRankingsAsync(int animeId)
     {
@@ -201,9 +201,9 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         await db.SaveChangesAsync(ct);
     }
 
-    private async Task<List<Anime>> GetRankedAnimeAsync(string preset, int skip, int take)
+    private async Task<List<Anime>> GetRankedAnimeAsync(string preset, int skip, int take, AnimeScope? scope)
     {
-        var ids = await GetRankedIdsAsync(preset);
+        var ids = await ScopeRankedIdsAsync(await GetRankedIdsAsync(preset), scope);
         var pageIds = ids.Skip(skip).Take(take).ToArray();
         if (pageIds.Length == 0) return [];
         var animes = await CardQuery().Where(anime => anime.AniListId != null && pageIds.Contains(anime.AniListId.Value)).ToListAsync();
@@ -253,37 +253,106 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
             .ToListAsync();
     }
 
-    /// <summary>Refreshes locally displayable franchise links using AniList and Jikan.</summary>
-    public async Task<int> FetchAndStoreRelationsAsync(int animeId, CancellationToken ct = default)
+    /// <summary>
+    /// Refreshes locally displayable franchise links for a batch of anime using AniList and
+    /// Jikan. AniList relation edges for the whole batch come from one request per 50 roots,
+    /// and only related anime missing from the catalogue are fetched in full and imported;
+    /// titles already in the catalogue are linked without being re-imported (the catalogue
+    /// syncs own those rows). A failed AniList request throws for the whole batch; a failure
+    /// for one root is passed to <paramref name="onProcessed"/> and does not stop the rest.
+    /// Each refreshed root gets <see cref="Anime.RelationsSyncedAt"/> set.
+    /// </summary>
+    public async Task FetchAndStoreRelationsBatchAsync(IReadOnlyCollection<int> animeIds, Func<int, Exception?, Task> onProcessed, CancellationToken ct = default)
     {
-        var root = await db.Animes.AsNoTracking().FirstOrDefaultAsync(anime => anime.Id == animeId, ct);
-        if (root?.AniListId is not > 0 || root.MALId is not > 0) return 0;
+        var ids = animeIds.Distinct().ToList();
+        var roots = await db.Animes.AsNoTracking()
+            .Where(anime => ids.Contains(anime.Id) && anime.AniListId != null && anime.AniListId > 0 && anime.MALId != null && anime.MALId > 0)
+            .Select(anime => new { anime.Id, AniListId = anime.AniListId!.Value, MalId = anime.MALId!.Value, anime.SeasonId })
+            .ToListAsync(ct);
 
-        var aniListRelations = await aniList.GetRelationsAsync(root.AniListId.Value, ct);
-        await UpsertAsync(aniListRelations.Select(item => item.Anime).ToList(), root.SeasonId, preserveExistingSeason: true, ct: ct);
-        var jikanRelations = await jikan.GetRelationsAsync(root.MALId.Value);
+        var edgesByRoot = await aniList.GetRelationEdgesAsync(roots.Select(root => root.AniListId).ToList(), ct);
+        var edges = edgesByRoot.Values.SelectMany(list => list).ToList();
+        var edgeAniListIds = edges.Select(edge => edge.AniListId).Distinct().ToList();
+        var edgeMalIds = edges.Where(edge => edge.MalId is > 0).Select(edge => edge.MalId!.Value).Distinct().ToList();
+        var known = await db.Animes.AsNoTracking()
+            .Where(anime => (anime.AniListId != null && edgeAniListIds.Contains(anime.AniListId.Value)) || (anime.MALId != null && edgeMalIds.Contains(anime.MALId.Value)))
+            .Select(anime => new { anime.AniListId, anime.MALId }).ToListAsync(ct);
+        var knownAniListIds = known.Where(anime => anime.AniListId is > 0).Select(anime => anime.AniListId!.Value).ToHashSet();
+        var knownMalIds = known.Where(anime => anime.MALId is > 0).Select(anime => anime.MALId!.Value).ToHashSet();
+        var missingIds = edges
+            .Where(edge => !knownAniListIds.Contains(edge.AniListId) && !(edge.MalId is int malId && knownMalIds.Contains(malId)))
+            .Select(edge => edge.AniListId).Distinct().ToList();
+        var fetched = missingIds.Count == 0
+            ? new Dictionary<int, Anime>()
+            : (await aniList.GetByAniListIdsAsync(missingIds, ct)).Where(anime => anime.AniListId is > 0)
+                .GroupBy(anime => anime.AniListId!.Value).ToDictionary(group => group.Key, group => group.First());
 
-        var relatedAniListIds = aniListRelations.Select(item => item.Anime.AniListId).Where(id => id is > 0).Select(id => id!.Value).ToArray();
+        var imported = new HashSet<int>();
+        foreach (var id in ids)
+        {
+            ct.ThrowIfCancellationRequested();
+            var root = roots.FirstOrDefault(item => item.Id == id);
+            Exception? error = null;
+            if (root is not null)
+            {
+                try
+                {
+                    var rootEdges = edgesByRoot.GetValueOrDefault(root.AniListId) ?? [];
+                    // New titles are imported with the first root that lists them; they take
+                    // their own start season, or that root's season when they have no date.
+                    var toImport = rootEdges.Select(edge => fetched.GetValueOrDefault(edge.AniListId))
+                        .Where(anime => anime is not null && !imported.Contains(anime.AniListId!.Value))
+                        .Select(anime => anime!).DistinctBy(anime => anime.AniListId).ToList();
+                    if (toImport.Count > 0)
+                    {
+                        await UpsertAsync(toImport, root.SeasonId, preserveExistingSeason: true, ct: ct);
+                        imported.UnionWith(toImport.Select(anime => anime.AniListId!.Value));
+                    }
+                    var jikanRelations = await jikan.GetRelationsAsync(root.MalId, ct);
+                    await StoreRelationLinksAsync(root.MalId, rootEdges, jikanRelations, ct);
+                    await db.Animes.Where(anime => anime.Id == root.Id)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(anime => anime.RelationsSyncedAt, DateTime.UtcNow), ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Do not let a failed root's tracked changes reach the next root's save.
+                    db.ChangeTracker.Clear();
+                    error = ex;
+                }
+            }
+            await onProcessed(id, error);
+        }
+    }
+
+    private async Task StoreRelationLinksAsync(int rootMalId, IReadOnlyCollection<AniListRelationEdge> aniListRelations, IReadOnlyCollection<AnimeRelation> jikanRelations, CancellationToken ct)
+    {
+        var relatedAniListIds = aniListRelations.Select(item => item.AniListId).Distinct().ToArray();
         var relatedMalIds = jikanRelations.Select(item => item.AnimeId)
-            .Concat(aniListRelations.Select(item => item.Anime.MALId).Where(id => id is > 0).Select(id => id!.Value))
+            .Concat(aniListRelations.Where(item => item.MalId is > 0).Select(item => item.MalId!.Value))
             .Distinct().ToArray();
         var local = await db.Animes.AsNoTracking()
             .Where(anime => (anime.AniListId != null && relatedAniListIds.Contains(anime.AniListId.Value)) || (anime.MALId != null && relatedMalIds.Contains(anime.MALId.Value)))
             .Select(anime => new { anime.MALId, anime.AniListId, anime.Title }).ToListAsync(ct);
 
-        var old = await db.CachedAnimeRelations.Where(item => item.RootMalId == root.MALId.Value).ToListAsync(ct);
+        var old = await db.CachedAnimeRelations.Where(item => item.RootMalId == rootMalId).ToListAsync(ct);
         db.CachedAnimeRelations.RemoveRange(old);
         var links = new HashSet<(int MalId, string Type)>();
+        var now = DateTime.UtcNow;
         void AddLink(int? malId, string relationType, string name)
         {
             relationType = NormalizeRelationType(relationType);
-            if (malId is not > 0 || malId == root.MALId || !links.Add((malId.Value, relationType))) return;
-            db.CachedAnimeRelations.Add(new CachedAnimeRelation { RootMalId = root.MALId.Value, RelatedMalId = malId.Value, RelationType = relationType, Name = name, CachedAt = DateTime.UtcNow });
+            if (malId is not > 0 || malId == rootMalId || !links.Add((malId.Value, relationType))) return;
+            db.CachedAnimeRelations.Add(new CachedAnimeRelation { RootMalId = rootMalId, RelatedMalId = malId.Value, RelationType = relationType, Name = name, CachedAt = now });
         }
         foreach (var relation in aniListRelations)
         {
-            var saved = local.FirstOrDefault(item => item.AniListId == relation.Anime.AniListId);
-            AddLink(saved?.MALId, relation.RelationType, saved?.Title ?? relation.Anime.Title);
+            var saved = local.FirstOrDefault(item => item.AniListId == relation.AniListId)
+                        ?? (relation.MalId is > 0 ? local.FirstOrDefault(item => item.MALId == relation.MalId) : null);
+            AddLink(saved?.MALId, relation.RelationType, saved?.Title ?? relation.Title);
         }
         foreach (var relation in jikanRelations)
         {
@@ -291,7 +360,6 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
             AddLink(saved?.MALId, relation.RelationType, saved?.Title ?? relation.Name);
         }
         await db.SaveChangesAsync(ct);
-        return links.Count;
     }
 
     private static string NormalizeRelationType(string value)
@@ -342,14 +410,61 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         return localIds.Count;
     }
 
-    public Task<List<Anime>> GetRecentAsync(int skip, int take) => CardQuery().OrderByDescending(a => a.StartDate).Skip(skip).Take(take).ToListAsync();
+    public async Task<List<Anime>> GetRecentAsync(int skip, int take, AnimeScope? scope = null)
+        => await (await ApplyScopeAsync(CardQuery(), scope)).OrderByDescending(a => a.StartDate).Skip(skip).Take(take).ToListAsync();
     public Task<int> GetTotalCountAsync() => db.Animes.CountAsync();
-    public Task<List<Anime>> GetFilteredAsync(FilterState state, int skip, int take) => FilterQueryBuilder.Apply(CardQuery(), state).OrderByDescending(a => a.StartDate).Skip(skip).Take(take).ToListAsync();
+    public async Task<List<Anime>> GetFilteredAsync(FilterState state, int skip, int take, AnimeScope? scope = null)
+        => await FilterQueryBuilder.Apply(await ApplyScopeAsync(CardQuery(), scope), state, scope?.LibraryAnimeIds).OrderByDescending(a => a.StartDate).Skip(skip).Take(take).ToListAsync();
     public Task<int> GetFilteredCountAsync(FilterState state) => FilterQueryBuilder.Apply(db.Animes.AsNoTracking(), state).CountAsync();
     public Task<List<string>> GetGenreNamesAsync() => GetCachedNamesAsync(GenreNamesCacheKey, db.Genres);
     public Task<List<string>> GetThemeNamesAsync() => GetCachedNamesAsync(ThemeNamesCacheKey, db.Themes);
     public Task<List<string>> GetDemographicNamesAsync() => GetCachedNamesAsync(DemographicNamesCacheKey, db.Demographics);
-    public Task<List<Anime>> GetMostFavoritedAsync(int skip, int take) => CardQuery().OrderByDescending(a => a.Requests.Count).Skip(skip).Take(take).ToListAsync();
+    public async Task<List<Anime>> GetMostFavoritedAsync(int skip, int take, AnimeScope? scope = null)
+        => await (await ApplyScopeAsync(CardQuery(), scope)).OrderByDescending(a => a.Requests.Count).Skip(skip).Take(take).ToListAsync();
+
+    /// <summary>
+    /// Narrows a query to the dashboard quick filters. NSFW tags are resolved to IDs here,
+    /// matching names case-insensitively like <see cref="NsfwFilterSettings.Matches"/>.
+    /// </summary>
+    private async Task<IQueryable<Anime>> ApplyScopeAsync(IQueryable<Anime> query, AnimeScope? scope)
+    {
+        if (scope is null || !scope.IsActive) return query;
+
+        if (scope.Library != TriFilter.All)
+        {
+            var libraryIds = scope.LibraryAnimeIds?.ToList() ?? [];
+            query = scope.Library == TriFilter.Only
+                ? query.Where(anime => libraryIds.Contains(anime.Id))
+                : query.Where(anime => !libraryIds.Contains(anime.Id));
+        }
+
+        if (scope.Nsfw != TriFilter.All)
+        {
+            var genreNames = scope.NsfwGenres.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var themeNames = scope.NsfwThemes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var genreIds = (await db.Genres.AsNoTracking().Select(g => new { g.Id, g.Name }).ToListAsync())
+                .Where(g => genreNames.Contains(g.Name)).Select(g => g.Id).ToList();
+            var themeIds = (await db.Themes.AsNoTracking().Select(t => new { t.Id, t.Name }).ToListAsync())
+                .Where(t => themeNames.Contains(t.Name)).Select(t => t.Id).ToList();
+            query = scope.Nsfw == TriFilter.Only
+                ? query.Where(anime => anime.AnimeGenres.Any(g => genreIds.Contains(g.GenreId)) || anime.AnimeThemes.Any(t => themeIds.Contains(t.ThemeId)))
+                : query.Where(anime => !anime.AnimeGenres.Any(g => genreIds.Contains(g.GenreId)) && !anime.AnimeThemes.Any(t => themeIds.Contains(t.ThemeId)));
+        }
+
+        return query;
+    }
+
+    /// <summary>The ranked AniList IDs in rank order, keeping only anime the scope allows.</summary>
+    private async Task<List<int>> ScopeRankedIdsAsync(List<int> rankedIds, AnimeScope? scope)
+    {
+        if (scope is null || !scope.IsActive || rankedIds.Count == 0) return rankedIds;
+        var allowed = (await (await ApplyScopeAsync(db.Animes.AsNoTracking(), scope))
+                .Where(anime => anime.AniListId != null && rankedIds.Contains(anime.AniListId.Value))
+                .Select(anime => anime.AniListId!.Value)
+                .ToListAsync())
+            .ToHashSet();
+        return rankedIds.Where(allowed.Contains).ToList();
+    }
     public Task<int> GetMostFavoritedCountAsync() => db.Animes.CountAsync();
     public Task<List<Genre>> GetAllGenresAsync() => db.Genres.OrderBy(x => x.Name).ToListAsync();
     public Task<List<Theme>> GetAllThemesAsync() => db.Themes.OrderBy(x => x.Name).ToListAsync();
@@ -482,10 +597,52 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         var resolvedProviderIds = existingRows.SelectMany(row => new[]
             { row.AniListId is > 0 ? $"a:{row.AniListId}" : null, row.MALId is > 0 ? $"m:{row.MALId}" : null })
             .Where(key => key is not null).Select(key => key!).ToHashSet();
+        // Title matching needs the whole catalogue's names. Those come from a shared,
+        // untracked snapshot that is built once and then refreshed only for changed rows,
+        // rather than reloaded and re-tokenized for every batch (the per-anime
+        // recommendation and relation jobs run a batch per anime). A snapshot row is
+        // swapped for a tracked row of this context only when it becomes a candidate or
+        // a target; the local index and map hold this batch's tracked and new rows.
+        var tracked = existingRows.ToDictionary(row => row.Id);
+        var ours = new HashSet<Anime>(existingRows, ReferenceEqualityComparer.Instance);
+        CatalogueNameSnapshot? catalogue = null;
         if (sources.Any(source => !resolvedProviderIds.Contains(Key(source)) &&
                                   (source.MALId is not > 0 || !resolvedProviderIds.Contains($"m:{source.MALId}"))))
-            existingRows = await db.Animes.Include(a => a.TitleAliases).ToListAsync(ct);
+            catalogue = await CatalogueSnapshotAsync(ct);
+
+        async Task<Anime> TrackedAsync(Anime row)
+        {
+            if (ours.Contains(row)) return row;
+            if (!tracked.TryGetValue(row.Id, out var full))
+            {
+                tracked[row.Id] = full = await db.Animes.Include(a => a.TitleAliases).FirstAsync(a => a.Id == row.Id, ct);
+                ours.Add(full);
+            }
+            return full;
+        }
+
+        async Task<List<Anime>> TrackedListAsync(IEnumerable<Anime> rows)
+        {
+            var result = new List<Anime>();
+            foreach (var row in rows)
+            {
+                var full = await TrackedAsync(row);
+                if (!result.Any(known => ReferenceEquals(known, full) || (full.Id > 0 && known.Id == full.Id))) result.Add(full);
+            }
+            return result;
+        }
+
         var existing = new Dictionary<string, Anime>();
+        bool TryGetExisting(string key, out Anime row)
+            => existing.TryGetValue(key, out row!) || (catalogue?.TryGetByProviderKey(key, out row!) ?? false);
+        bool TryGetByProviderIdsAnywhere(Anime source, out Anime row)
+        {
+            if (source.AniListId is > 0 && TryGetExisting($"a:{source.AniListId}", out row)) return true;
+            if (source.MALId is > 0 && TryGetExisting($"m:{source.MALId}", out row)) return true;
+            row = null!;
+            return false;
+        }
+
         var queuedReviews = new List<PendingAnimeReview>();
         List<AnimeMatchDecision>? decisions = null;
         var names = new CatalogueNameIndex();
@@ -497,15 +654,19 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         }
         foreach (var source in sources)
         {
-            if (!existing.TryGetValue(Key(source), out var target) &&
-                !(source.MALId is > 0 && existing.TryGetValue($"m:{source.MALId}", out target)))
+            if (!TryGetExisting(Key(source), out var target) &&
+                !(source.MALId is > 0 && TryGetExisting($"m:{source.MALId}", out target)))
             {
                 // A person's earlier answer for this source outranks title evidence.
                 decisions ??= await db.AnimeMatchDecisions.AsNoTracking().ToListAsync(ct);
                 var rememberedSame = decisions.FirstOrDefault(decision => decision.IsSameAnime && decision.AppliesTo(source.AniListId, source.MALId));
-                var candidates = rememberedSame is not null && existingRows.FirstOrDefault(row => row.Id == rememberedSame.AnimeId) is { } same
-                    ? [same]
-                    : WithoutRejected(decisions, source, names.FindCandidates(source));
+                var same = rememberedSame is null ? null
+                    : tracked.GetValueOrDefault(rememberedSame.AnimeId) ?? catalogue?.GetById(rememberedSame.AnimeId);
+                var candidates = await TrackedListAsync(
+                    same is not null
+                        ? [same]
+                        : WithoutRejected(decisions, source, names.FindCandidates(source)
+                            .Concat(catalogue?.FindCandidates(source) ?? [])));
                 if (rememberedSame is not null && candidates.Count == 1 && candidates[0].Id == rememberedSame.AnimeId)
                     target = candidates[0];
                 else if (candidates.Count > 0)
@@ -513,7 +674,9 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
                     // Before asking a person, let AniList bridge the provider IDs:
                     // a shared ID confirms the row, a differing one rules it out.
                     await CompleteProviderIdsAsync(source, candidates, ct);
-                    if (!TryGetByProviderIds(existing, source, out target))
+                    if (TryGetByProviderIdsAnywhere(source, out target))
+                        target = await TrackedAsync(target);
+                    else
                     {
                         await CandidateRelations.AttachAsync(db, candidates, ct);
                         candidates = ViableCandidates(source, candidates);
@@ -534,8 +697,10 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
                         : fixedSeasonId ?? await UnknownSeasonIdAsync(ct);
                     target = new Anime { AniListId = source.AniListId, SeasonId = seasonId };
                     db.Animes.Add(target);
+                    ours.Add(target);
                 }
             }
+            target = await TrackedAsync(target);
             Copy(target, source);
             await StoreTitleAliasesAsync(target, source, ct);
             if (source.AniListId is > 0) existing[$"a:{source.AniListId}"] = target;
@@ -549,10 +714,11 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         await db.SaveChangesAsync(ct);
         var persistedSources = sources.Where(source => existing.ContainsKey(Key(source))).ToList();
         var syncedIds = persistedSources.Select(source => existing[Key(source)].Id).Distinct().ToList();
+        var posters = await DownloadImagesAsync(persistedSources.Select(source => (Target: existing[Key(source)], Source: source)).ToList(), ct);
         foreach (var source in persistedSources)
         {
             var target = existing[Key(source)];
-            if (!string.IsNullOrWhiteSpace(source.ImageUrl)) target.LocalImagePath = await imageCache.CacheImageAsync(source.ImageUrl, target.Id);
+            if (!string.IsNullOrWhiteSpace(source.ImageUrl)) target.LocalImagePath = posters.GetValueOrDefault(target.Id);
             await StoreImagesAsync(target, source, ct);
             await ReplaceTagsAsync(target, source, ct);
             // The same title may occur in more than one provider season. Keep
@@ -574,6 +740,163 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
             }
         }
         return syncedIds;
+    }
+
+    private const string CatalogueSnapshotCacheKey = "catalogue-name-snapshot";
+    private const string NameUsageCacheKey = "catalogue-name-usage";
+
+    /// <summary>
+    /// The shared catalogue name snapshot, brought up to date with the database. Rows
+    /// added or modified since the last refresh (by ID, ModifiedAt or a new alias) are
+    /// reloaded; any deletion forces a full rebuild, detected by row and alias counts.
+    /// The snapshot is evicted after ten idle minutes.
+    /// </summary>
+    private async Task<CatalogueNameSnapshot> CatalogueSnapshotAsync(CancellationToken ct)
+    {
+        var snapshot = memoryCache.GetOrCreate(CatalogueSnapshotCacheKey, entry =>
+        {
+            entry.SlidingExpiration = TimeSpan.FromMinutes(10);
+            return new CatalogueNameSnapshot();
+        })!;
+        // Read the fingerprint before the rows, so a write landing in between is picked
+        // up (again) by the next refresh rather than missed.
+        var fingerprint = await CatalogueFingerprintAsync(ct);
+        var known = snapshot.Fingerprint;
+        if (known == fingerprint) return snapshot;
+        if (known is not null && fingerprint.AnimeCount >= known.AnimeCount && fingerprint.AliasCount >= known.AliasCount)
+        {
+            var changedAnime = await db.Animes.AsNoTracking()
+                .Where(anime => anime.Id > known.MaxAnimeId || anime.ModifiedAt >= known.MaxModifiedAt)
+                .Select(anime => anime.Id)
+                .ToListAsync(ct);
+            var changedAliases = await db.AnimeTitleAliases.AsNoTracking()
+                .Where(alias => alias.Id > known.MaxAliasId)
+                .Select(alias => alias.AnimeId)
+                .ToListAsync(ct);
+            snapshot.Apply(await CatalogueNameStubsAsync(changedAnime.Concat(changedAliases).Distinct().ToList(), ct), fingerprint);
+            if (snapshot.RowCount == fingerprint.AnimeCount && snapshot.AliasCount == fingerprint.AliasCount) return snapshot;
+        }
+        snapshot.Reset(await CatalogueNameStubsAsync(null, ct), fingerprint);
+        return snapshot;
+    }
+
+    private async Task<CatalogueFingerprint> CatalogueFingerprintAsync(CancellationToken ct)
+    {
+        var anime = await db.Animes.AsNoTracking().GroupBy(_ => 1)
+            .Select(group => new { Count = group.Count(), MaxId = group.Max(row => row.Id), MaxModifiedAt = group.Max(row => row.ModifiedAt) })
+            .FirstOrDefaultAsync(ct);
+        var aliases = await db.AnimeTitleAliases.AsNoTracking().GroupBy(_ => 1)
+            .Select(group => new { Count = group.Count(), MaxId = group.Max(row => row.Id) })
+            .FirstOrDefaultAsync(ct);
+        return new CatalogueFingerprint(anime?.Count ?? 0, anime?.MaxId ?? 0, anime?.MaxModifiedAt ?? DateTime.MinValue,
+            aliases?.Count ?? 0, aliases?.MaxId ?? 0);
+    }
+
+    /// <summary>
+    /// Untracked catalogue rows with only what title matching reads: IDs and names.
+    /// <paramref name="ids"/> limits the load to those rows; null loads every row.
+    /// </summary>
+    private async Task<List<Anime>> CatalogueNameStubsAsync(List<int>? ids, CancellationToken ct)
+    {
+        if (ids is { Count: 0 }) return [];
+        var animeQuery = db.Animes.AsNoTracking();
+        var aliasQuery = db.AnimeTitleAliases.AsNoTracking();
+        if (ids is not null)
+        {
+            animeQuery = animeQuery.Where(anime => ids.Contains(anime.Id));
+            aliasQuery = aliasQuery.Where(alias => ids.Contains(alias.AnimeId));
+        }
+        var rows = await animeQuery
+            .Select(a => new { a.Id, a.AniListId, a.MALId, a.KitsuId, a.Title, a.OriginalTitle })
+            .ToListAsync(ct);
+        var aliases = (await aliasQuery
+                .Select(alias => new { alias.AnimeId, alias.Title })
+                .ToListAsync(ct))
+            .ToLookup(alias => alias.AnimeId, alias => alias.Title);
+        return rows.Select(row => new Anime
+        {
+            Id = row.Id, AniListId = row.AniListId, MALId = row.MALId, KitsuId = row.KitsuId,
+            Title = row.Title, OriginalTitle = row.OriginalTitle,
+            TitleAliases = aliases[row.Id].Select(title => new AnimeTitleAlias { AnimeId = row.Id, Title = title }).ToList()
+        }).ToList();
+    }
+
+    private sealed record CatalogueFingerprint(int AnimeCount, int MaxAnimeId, DateTime MaxModifiedAt, int AliasCount, int MaxAliasId);
+
+    /// <summary>
+    /// Untracked, name-only copies of every catalogue row with their name index and
+    /// provider-ID map. Rows are never mutated once added; a refresh replaces them.
+    /// Shared across scopes, so every member synchronizes on one lock; lookups are
+    /// in-memory, and refreshes do their database reads before taking it.
+    /// </summary>
+    private sealed class CatalogueNameSnapshot
+    {
+        private readonly object _gate = new();
+        private CatalogueNameIndex _index = new();
+        private Dictionary<int, Anime> _rows = [];
+        private Dictionary<string, Anime> _byProviderKey = new(StringComparer.Ordinal);
+        private int _aliasCount;
+        private CatalogueFingerprint? _fingerprint;
+
+        public CatalogueFingerprint? Fingerprint { get { lock (_gate) return _fingerprint; } }
+        public int RowCount { get { lock (_gate) return _rows.Count; } }
+        public int AliasCount { get { lock (_gate) return _aliasCount; } }
+
+        public void Reset(List<Anime> rows, CatalogueFingerprint fingerprint)
+        {
+            var index = new CatalogueNameIndex();
+            var byId = new Dictionary<int, Anime>(rows.Count);
+            var byProviderKey = new Dictionary<string, Anime>(StringComparer.Ordinal);
+            foreach (var row in rows)
+            {
+                byId[row.Id] = row;
+                index.Add(row);
+                AddProviderKeys(byProviderKey, row);
+            }
+            lock (_gate)
+            {
+                (_index, _rows, _byProviderKey) = (index, byId, byProviderKey);
+                _aliasCount = rows.Sum(row => row.TitleAliases.Count);
+                _fingerprint = fingerprint;
+            }
+        }
+
+        public void Apply(List<Anime> rows, CatalogueFingerprint fingerprint)
+        {
+            lock (_gate)
+            {
+                foreach (var row in rows)
+                {
+                    if (_rows.Remove(row.Id, out var old))
+                    {
+                        _index.Remove(old);
+                        _aliasCount -= old.TitleAliases.Count;
+                        foreach (var key in ProviderKeys(old))
+                            if (_byProviderKey.TryGetValue(key, out var mapped) && ReferenceEquals(mapped, old)) _byProviderKey.Remove(key);
+                    }
+                    _rows[row.Id] = row;
+                    _index.Add(row);
+                    _aliasCount += row.TitleAliases.Count;
+                    AddProviderKeys(_byProviderKey, row);
+                }
+                _fingerprint = fingerprint;
+            }
+        }
+
+        public List<Anime> FindCandidates(Anime source) { lock (_gate) return _index.FindCandidates(source); }
+        public Anime? GetById(int id) { lock (_gate) return _rows.GetValueOrDefault(id); }
+        public bool TryGetByProviderKey(string key, out Anime row) { lock (_gate) return _byProviderKey.TryGetValue(key, out row!); }
+
+        private static IEnumerable<string> ProviderKeys(Anime row)
+        {
+            if (row.AniListId is > 0) yield return $"a:{row.AniListId}";
+            if (row.MALId is > 0) yield return $"m:{row.MALId}";
+        }
+
+        private static void AddProviderKeys(Dictionary<string, Anime> map, Anime row)
+        {
+            foreach (var key in ProviderKeys(row)) map[key] = row;
+        }
     }
 
     private async Task<int> SeasonForSourceAsync(Anime source, int? fallbackSeasonId, CancellationToken ct)
@@ -624,7 +947,22 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
     /// same import are not counted, which only makes a shared alias look slightly rarer.
     /// </summary>
     private async Task<CatalogueNameStats> NameUsageAsync(CancellationToken ct)
-        => _nameStats ??= await CatalogueNameUsage.LoadAsync(db, ct);
+    {
+        if (_nameStats is not null) return _nameStats;
+        // Also shared across scopes: the per-anime jobs and the provider-ID recheck use a
+        // fresh service per record, and rebuilding these catalogue-wide counts each time
+        // dominated their cost. Slightly stale counts only shift weak-evidence weights.
+        if (memoryCache.TryGetValue(NameUsageCacheKey, out CachedNameUsage? cached) && cached is not null &&
+            (DateTime.UtcNow - cached.LoadedAt < TimeSpan.FromMinutes(2) || cached.Fingerprint == await CatalogueFingerprintAsync(ct)))
+            return _nameStats = cached.Stats;
+        var fingerprint = await CatalogueFingerprintAsync(ct);
+        _nameStats = await CatalogueNameUsage.LoadAsync(db, ct);
+        memoryCache.Set(NameUsageCacheKey, new CachedNameUsage(_nameStats, fingerprint, DateTime.UtcNow),
+            new MemoryCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(10) });
+        return _nameStats;
+    }
+
+    private sealed record CachedNameUsage(CatalogueNameStats Stats, CatalogueFingerprint Fingerprint, DateTime LoadedAt);
 
     /// <summary>
     /// Loads genres and themes for the few candidates about to be scored. The import's
@@ -870,14 +1208,6 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         if (missingMal && ids.MalId is > 0) source.MALId = ids.MalId;
     }
 
-    private static bool TryGetByProviderIds(Dictionary<string, Anime> existing, Anime source, out Anime target)
-    {
-        if (source.AniListId is > 0 && existing.TryGetValue($"a:{source.AniListId}", out target!)) return true;
-        if (source.MALId is > 0 && existing.TryGetValue($"m:{source.MALId}", out target!)) return true;
-        target = null!;
-        return false;
-    }
-
     /// <summary>Candidates that provider IDs or franchise relations have not ruled out.</summary>
     private static List<Anime> ViableCandidates(Anime source, IEnumerable<Anime> candidates)
         => candidates.Where(candidate => !HasConflictingIds(source, candidate) && !MatchScorer.IsRelated(source, candidate)).ToList();
@@ -953,6 +1283,16 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
                     rows.Add(resolved);
                 }
             }
+        }
+
+        /// <summary>Removes a row indexed by <c>Add(row)</c> (under its own names).</summary>
+        public void Remove(Anime row)
+        {
+            foreach (var name in Names(row))
+                if (_byName.TryGetValue(name, out var matches) && matches.Remove(row) && matches.Count == 0) _byName.Remove(name);
+            if (!_tokenSets.Remove(row, out var sets)) return;
+            foreach (var token in sets.SelectMany(tokens => tokens))
+                if (_byToken.TryGetValue(token, out var rows) && rows.Remove(row) && rows.Count == 0) _byToken.Remove(token);
         }
 
         /// <summary>
@@ -1054,18 +1394,49 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
             db.AnimeTitleAliases.Add(new AnimeTitleAlias { Anime = target, Title = title });
         await SourceTitleStore.RecordAsync(db, target, source, ct);
     }
-    private async Task StoreImagesAsync(Anime target, Anime source, CancellationToken ct)
+    private const int MaxConcurrentImageDownloads = 6;
+
+    /// <summary>
+    /// Downloads a batch's posters and artwork a few at a time, before its database
+    /// writes. Done one by one inside the write loop, the downloads made a new season
+    /// wait on hundreds of sequential requests. Files already cached are skipped by the
+    /// image cache, so the write loop's own calls find them at once. Returns each
+    /// target's poster path by anime ID.
+    /// </summary>
+    private async Task<Dictionary<int, string?>> DownloadImagesAsync(List<(Anime Target, Anime Source)> items, CancellationToken ct)
     {
-        var candidates = (source.SourceImages.Count > 0
-            ? source.SourceImages
-            : string.IsNullOrWhiteSpace(source.ImageUrl) ? [] : [new SourceImage { Source = "Unknown", Type = "Poster", Url = source.ImageUrl }])
+        var posters = new System.Collections.Concurrent.ConcurrentDictionary<int, string?>();
+        var work = new List<Func<Task>>();
+        foreach (var (target, source) in items.DistinctBy(item => item.Target.Id))
+        {
+            if (!string.IsNullOrWhiteSpace(source.ImageUrl))
+                work.Add(async () => posters[target.Id] = await imageCache.CacheImageAsync(source.ImageUrl, target.Id));
+        }
+        // Each file name is unique per (anime, source, type, URL), so no two tasks write the same file.
+        foreach (var (animeId, image) in items.SelectMany(item => ImageCandidates(item.Source).Select(image => (item.Target.Id, image)))
+                     .DistinctBy(item => (item.Id, item.image.Source, item.image.Type, item.image.Url)))
+            work.Add(() => imageCache.CacheArtworkAsync(image.Url, animeId, image.Source, image.Type));
+        await Parallel.ForEachAsync(work, new ParallelOptions { MaxDegreeOfParallelism = MaxConcurrentImageDownloads, CancellationToken = ct },
+            async (download, _) => await download());
+        return new Dictionary<int, string?>(posters);
+    }
+
+    private static List<SourceImage> ImageCandidates(Anime source)
+        => (source.SourceImages.Count > 0
+                ? source.SourceImages
+                : string.IsNullOrWhiteSpace(source.ImageUrl) ? [] : [new SourceImage { Source = "Unknown", Type = "Poster", Url = source.ImageUrl }])
             .Where(image => !string.IsNullOrWhiteSpace(image.Url))
             .GroupBy(image => (image.Source, image.Type, image.Url)).Select(group => group.First()).ToList();
+
+    private async Task StoreImagesAsync(Anime target, Anime source, CancellationToken ct)
+    {
+        var candidates = ImageCandidates(source);
         if (candidates.Count == 0) return;
 
         var existing = (await db.AnimeImages.Where(image => image.AnimeId == target.Id).ToListAsync(ct))
             .ToDictionary(image => (image.Source, image.Type, image.ImageUrl));
-        var images = new List<AnimeImage>(candidates.Count);
+        // Downloads happen here, before any write, so ReplaceTagsAsync's transaction
+        // never stays open across HTTP requests. The rows are saved with the tags.
         foreach (var candidate in candidates)
         {
             if (!existing.TryGetValue((candidate.Source, candidate.Type, candidate.Url), out var image))
@@ -1073,17 +1444,19 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
                 image = new AnimeImage { AnimeId = target.Id, Source = candidate.Source, Type = candidate.Type, ImageUrl = candidate.Url };
                 db.AnimeImages.Add(image);
             }
-            images.Add(image);
-        }
-        await db.SaveChangesAsync(ct);
-        foreach (var image in images)
-        {
-            var candidate = candidates.First(item => item.Source == image.Source && item.Type == image.Type && item.Url == image.ImageUrl);
             image.LocalImagePath ??= await imageCache.CacheArtworkAsync(candidate.Url, target.Id, candidate.Source, candidate.Type);
         }
     }
+    /// <summary>
+    /// Replaces the title's tags and saves every pending change for it (including images
+    /// from <see cref="StoreImagesAsync"/>) in one transaction: one commit instead of one
+    /// per delete and save, which matters when a sync processes a whole season.
+    /// </summary>
     private async Task ReplaceTagsAsync(Anime target, Anime source, CancellationToken ct)
     {
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
         await db.AnimeGenres.Where(x => x.AnimeId == target.Id).ExecuteDeleteAsync(ct);
         await db.AnimeThemes.Where(x => x.AnimeId == target.Id).ExecuteDeleteAsync(ct);
         await db.AnimeDemographics.Where(x => x.AnimeId == target.Id).ExecuteDeleteAsync(ct);
@@ -1099,6 +1472,7 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         foreach (var name in themeNames) { if (!themes.TryGetValue(name, out var tag)) { tag = new Theme { Name = name }; db.Themes.Add(tag); themes[name] = tag; } db.AnimeThemes.Add(new() { AnimeId = target.Id, Theme = tag }); }
         foreach (var name in demographicNames) { if (!demographics.TryGetValue(name, out var tag)) { tag = new Demographic { Name = name }; db.Demographics.Add(tag); demographics[name] = tag; } db.AnimeDemographics.Add(new() { AnimeId = target.Id, Demographic = tag }); }
         await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
         InvalidateLookupCaches();
     }
 

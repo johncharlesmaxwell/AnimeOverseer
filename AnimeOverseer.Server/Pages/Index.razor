@@ -36,14 +36,18 @@
                 <option value="1000">1000</option>
             </select>
             <span class="filter-label">at a time</span>
-            <label class="quick-filter" title="Hide anime already present in Sonarr or Radarr">
-                <input type="checkbox" checked="@hideInLibrary" @onchange="ToggleHideInLibrary" />
-                Hide in library
-            </label>
-            <label class="quick-filter" title="Include anime marked with an NSFW genre or theme">
-                <input type="checkbox" checked="@showNsfw" @onchange="ToggleShowNsfw" />
-                Show NSFW
-            </label>
+            <span class="filter-label">Library:</span>
+            <div class="tri-toggle" role="radiogroup" aria-label="Library filter" title="Filter by presence in Sonarr or Radarr">
+                <button type="button" role="radio" aria-checked="@(libraryMode == TriFilter.All)" class="@TriClass(libraryMode == TriFilter.All)" @onclick="() => SetLibraryMode(TriFilter.All)">All</button>
+                <button type="button" role="radio" aria-checked="@(libraryMode == TriFilter.Hide)" class="@TriClass(libraryMode == TriFilter.Hide)" @onclick="() => SetLibraryMode(TriFilter.Hide)">Hide</button>
+                <button type="button" role="radio" aria-checked="@(libraryMode == TriFilter.Only)" class="@TriClass(libraryMode == TriFilter.Only)" @onclick="() => SetLibraryMode(TriFilter.Only)">Only</button>
+            </div>
+            <span class="filter-label">NSFW:</span>
+            <div class="tri-toggle" role="radiogroup" aria-label="NSFW filter" title="Filter anime marked with an NSFW genre or theme">
+                <button type="button" role="radio" aria-checked="@(nsfwMode == TriFilter.All)" class="@TriClass(nsfwMode == TriFilter.All)" @onclick="() => SetNsfwMode(TriFilter.All)">All</button>
+                <button type="button" role="radio" aria-checked="@(nsfwMode == TriFilter.Hide)" class="@TriClass(nsfwMode == TriFilter.Hide)" @onclick="() => SetNsfwMode(TriFilter.Hide)">Hide</button>
+                <button type="button" role="radio" aria-checked="@(nsfwMode == TriFilter.Only)" class="@TriClass(nsfwMode == TriFilter.Only)" @onclick="() => SetNsfwMode(TriFilter.Only)">Only</button>
+            </div>
         </div>
 
         <FilterBuilder State="filterState" OnChanged="OnFilterChanged"
@@ -59,13 +63,9 @@
         {
             <span>@DisplayedAnimes.Count result@(DisplayedAnimes.Count != 1 ? "s" : "") for "@searchQuery"</span>
         }
-        else if (filterState.IsActive || hideInLibrary || HasNsfwFilter)
-        {
-            <span>@DisplayedAnimes.Count of @allAnimes.Count loaded anime@(allAnimes.Count != 1 ? "s" : "") shown</span>
-        }
         else
         {
-            <span>@allAnimes.Count anime@(allAnimes.Count != 1 ? "s" : "") loaded</span>
+            <span>@DisplayedAnimes.Count anime loaded</span>
         }
     </div>
 
@@ -82,7 +82,7 @@
             <span class="empty-icon">&#x1F3AC;</span>
             <h3>No anime found</h3>
             <p>
-                @if ((filterState.IsActive || hideInLibrary || HasNsfwFilter) && allAnimes.Count > 0)
+                @if ((filterState.IsActive || HasLibraryQuickFilter || HasNsfwFilter) && allAnimes.Count > 0)
                 {
                     <text>No anime match the active filters. Try adjusting or clearing them.</text>
                 }
@@ -137,29 +137,63 @@
     private bool isLoading = false;
     private bool isLoadingMore = false;
     private bool _ownNavigation = false;
-    private bool hideInLibrary;
-    private bool showNsfw;
+    private TriFilter libraryMode = TriFilter.All;
+    private TriFilter nsfwMode = TriFilter.Hide;
     private string? quickFilterPreset;
     private List<string> nsfwGenres = [];
     private List<string> nsfwThemes = [];
 
     private List<Anime> DisplayedAnimes => SortEngine.Apply(
-            (filterState.IsActive && string.IsNullOrWhiteSpace(searchQuery) && !HasLibraryFilter
+            // Loaded pages are already filtered in the query; search results are not.
+            (string.IsNullOrWhiteSpace(searchQuery)
                 ? allAnimes
                 : FilterEngine.Apply(allAnimes, filterState, IsInLibrary))
-            .Where(anime => !hideInLibrary || !IsInLibrary(anime))
-            .Where(anime => showNsfw || !IsNsfw(anime))
+            .Where(anime => MatchesTri(libraryMode, IsInLibrary(anime)))
+            .Where(anime => MatchesTri(nsfwMode, IsNsfw(anime)))
             .ToList(),
         sortState, IsInLibrary);
 
     private void StartCollectionDrag(int animeId) => CollectionDragService.Start(animeId);
     private void EndCollectionDrag() => CollectionDragService.Clear();
 
-    private bool HasLibraryFilter => filterState.Groups
-        .SelectMany(g => g.Conditions)
-        .Any(c => c.Field == FilterField.InLibrary && FilterState.IsActiveCondition(c));
+    /// <summary>True when an active filter condition, at any depth, tests In Library.</summary>
+    private bool HasLibraryFilter => filterState.Groups.Any(UsesLibrary);
 
-    private bool HasNsfwFilter => !showNsfw;
+    private static bool UsesLibrary(FilterGroup group) =>
+        group.Conditions.Any(c => c.Field == FilterField.InLibrary && FilterState.IsActiveCondition(c))
+        || group.Subgroups.Any(UsesLibrary);
+
+    private bool HasNsfwFilter => nsfwMode != TriFilter.All;
+    private bool HasLibraryQuickFilter => libraryMode != TriFilter.All;
+
+    private static bool MatchesTri(TriFilter mode, bool matches) => mode switch
+    {
+        TriFilter.Hide => !matches,
+        TriFilter.Only => matches,
+        _ => true
+    };
+
+    private static string TriClass(bool selected) => selected ? "tri-option active" : "tri-option";
+
+    /// <summary>The library and NSFW quick filters, for the database query.</summary>
+    private async Task<AnimeScope> BuildScopeAsync() => new()
+    {
+        Library = libraryMode,
+        LibraryAnimeIds = libraryMode != TriFilter.All || (filterState.IsActive && HasLibraryFilter)
+            ? await MediaLibraryService.GetLibraryAnimeIdsAsync()
+            : null,
+        Nsfw = nsfwMode,
+        NsfwGenres = nsfwGenres,
+        NsfwThemes = nsfwThemes
+    };
+
+    private static TriFilter ParseTri(string? value, TriFilter fallback) => value?.ToLowerInvariant() switch
+    {
+        "all" => TriFilter.All,
+        "hide" => TriFilter.Hide,
+        "only" => TriFilter.Only,
+        _ => fallback
+    };
 
     private bool IsInLibrary(Anime anime) =>
         MediaLibraryService.IsInSonarr(anime) || MediaLibraryService.IsInRadarr(anime);
@@ -175,8 +209,10 @@
     protected override async Task OnInitializedAsync()
     {
         NavManager.LocationChanged += OnLocationChanged;
+        // The quick filters run in the query, so the NSFW tag lists are needed before the first load.
+        await LoadNsfwFiltersAsync();
         await RestoreFromUrl(NavManager.Uri);
-        await Task.WhenAll(LoadTagsAsync(), LoadNsfwFiltersAsync(), MediaLibraryService.EnsureRefreshedAsync());
+        await Task.WhenAll(LoadTagsAsync(), MediaLibraryService.EnsureRefreshedAsync());
     }
 
     public void Dispose()
@@ -203,8 +239,11 @@
 
         pageSize    = qs.TryGetValue("pageSize", out var ps) && int.TryParse(ps, out var psi) ? psi : 100;
         searchQuery = qs.GetValueOrDefault("q", string.Empty);
-        hideInLibrary = qs.TryGetValue("hideInLibrary", out var hide) && hide == "1";
-        showNsfw = qs.TryGetValue("showNsfw", out var show) && show == "1";
+        // Legacy hideInLibrary=1 / showNsfw=1 links still work.
+        var legacyLibrary = qs.TryGetValue("hideInLibrary", out var hide) && hide == "1" ? TriFilter.Hide : TriFilter.All;
+        var legacyNsfw = qs.TryGetValue("showNsfw", out var show) && show == "1" ? TriFilter.All : TriFilter.Hide;
+        libraryMode = ParseTri(qs.GetValueOrDefault("library"), legacyLibrary);
+        nsfwMode = ParseTri(qs.GetValueOrDefault("nsfw"), legacyNsfw);
         quickFilterPreset = qs.GetValueOrDefault("preset") is { } preset && IsQuickFilterPreset(preset) ? preset : null;
         filterState = qs.TryGetValue("filters", out var f)
             ? DeserializeFilters(f) ?? new FilterState()
@@ -240,10 +279,10 @@
             parts.Add($"pageSize={pageSize}");
         if (!string.IsNullOrEmpty(searchQuery))
             parts.Add($"q={Uri.EscapeDataString(searchQuery)}");
-        if (hideInLibrary)
-            parts.Add("hideInLibrary=1");
-        if (showNsfw)
-            parts.Add("showNsfw=1");
+        if (libraryMode != TriFilter.All)
+            parts.Add($"library={libraryMode.ToString().ToLowerInvariant()}");
+        if (nsfwMode != TriFilter.Hide)
+            parts.Add($"nsfw={nsfwMode.ToString().ToLowerInvariant()}");
         if (quickFilterPreset is not null)
             parts.Add($"preset={quickFilterPreset}");
         if (filterState.IsActive)
@@ -278,7 +317,7 @@
         try
         {
             var skip  = append ? allAnimes.Count : 0;
-            var items = await AnimeDataSource.GetRecentAsync(skip, pageSize + 1);
+            var items = await AnimeDataSource.GetRecentAsync(skip, pageSize + 1, await BuildScopeAsync());
             hasMore = items.Count > pageSize;
             if (hasMore) items.RemoveAt(pageSize);
             totalCount = allAnimes.Count + items.Count;
@@ -305,21 +344,9 @@
         StateHasChanged();
         try
         {
-            if (HasLibraryFilter)
-            {
-                if (append) return;
-
-                await MediaLibraryService.EnsureRefreshedAsync();
-                var libraryFilterCandidates = await AnimeDataSource.GetFilteredAsync(new FilterState(), 0, int.MaxValue);
-                allAnimes = FilterEngine.Apply(libraryFilterCandidates, CollectionFilterExpressionResolver.Resolve(filterState), IsInLibrary);
-                totalCount = allAnimes.Count;
-                hasMore = false;
-                return;
-            }
-
             var skip  = append ? allAnimes.Count : 0;
             var resolvedFilters = CollectionFilterExpressionResolver.Resolve(filterState);
-            var items = await AnimeDataSource.GetFilteredAsync(resolvedFilters, skip, pageSize + 1);
+            var items = await AnimeDataSource.GetFilteredAsync(resolvedFilters, skip, pageSize + 1, await BuildScopeAsync());
             hasMore = items.Count > pageSize;
             if (hasMore) items.RemoveAt(pageSize);
             totalCount = allAnimes.Count + items.Count;
@@ -381,7 +408,7 @@
         try
         {
             var skip  = append ? allAnimes.Count : 0;
-            var items = await AnimeDataSource.GetMostFavoritedAsync(skip, pageSize + 1);
+            var items = await AnimeDataSource.GetMostFavoritedAsync(skip, pageSize + 1, await BuildScopeAsync());
             hasMore = items.Count > pageSize;
             if (hasMore) items.RemoveAt(pageSize);
             totalCount = allAnimes.Count + items.Count;
@@ -409,10 +436,11 @@
         try
         {
             var skip = append ? allAnimes.Count : 0;
-            var items = await AnimeDataSource.GetTopUpcomingAsync(skip, pageSize + 1);
+            var scope = await BuildScopeAsync();
+            var items = await AnimeDataSource.GetTopUpcomingAsync(skip, pageSize + 1, scope);
             hasMore = items.Count > pageSize;
             if (hasMore) items.RemoveAt(pageSize);
-            totalCount = await AnimeDataSource.GetTopUpcomingCountAsync();
+            totalCount = await AnimeDataSource.GetTopUpcomingCountAsync(scope);
             if (append) allAnimes.AddRange(items);
             else allAnimes = items;
         }
@@ -443,10 +471,11 @@
         try
         {
             var skip = append ? allAnimes.Count : 0;
-            var items = await AnimeDataSource.GetQuickFilterAsync(quickFilterPreset!, skip, pageSize + 1);
+            var scope = await BuildScopeAsync();
+            var items = await AnimeDataSource.GetQuickFilterAsync(quickFilterPreset!, skip, pageSize + 1, scope);
             hasMore = items.Count > pageSize;
             if (hasMore) items.RemoveAt(pageSize);
-            totalCount = await AnimeDataSource.GetQuickFilterCountAsync(quickFilterPreset!);
+            totalCount = await AnimeDataSource.GetQuickFilterCountAsync(quickFilterPreset!, scope);
             if (append) allAnimes.AddRange(items);
             else allAnimes = items;
         }
@@ -479,9 +508,15 @@
     {
         if (!int.TryParse(e.Value?.ToString(), out var size) || size == pageSize) return;
         pageSize   = size;
+        PushUrl(replace: true);
+        await ReloadAsync();
+    }
+
+    /// <summary>Loads the first page again for the current preset, filters and quick filters.</summary>
+    private async Task ReloadAsync()
+    {
         allAnimes  = new();
         totalCount = 0;
-        PushUrl(replace: true);
         if (quickFilterPreset is not null)
             await LoadQuickFilter();
         else if (filterState.IsActive)
@@ -512,18 +547,24 @@
             NsfwFilterSettings.DefaultThemes);
     }
 
-    private void ToggleHideInLibrary(ChangeEventArgs e)
+    private async Task SetLibraryMode(TriFilter mode)
     {
-        hideInLibrary = e.Value is bool value && value;
+        if (libraryMode == mode) return;
+        libraryMode = mode;
         PushUrl(replace: true);
-        StateHasChanged();
+        // Search results are filtered on the page; everything else is filtered in the query.
+        if (string.IsNullOrWhiteSpace(searchQuery))
+            await ReloadAsync();
     }
 
-    private void ToggleShowNsfw(ChangeEventArgs e)
+    private async Task SetNsfwMode(TriFilter mode)
     {
-        showNsfw = e.Value is bool value && value;
+        if (nsfwMode == mode) return;
+        nsfwMode = mode;
         PushUrl(replace: true);
-        StateHasChanged();
+        // Search results are filtered on the page; everything else is filtered in the query.
+        if (string.IsNullOrWhiteSpace(searchQuery))
+            await ReloadAsync();
     }
 
     private void OnSortChanged()

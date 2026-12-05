@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using AnimeOverseer.Server.BackgroundServices;
 using AnimeOverseer.Server.Models;
 using AnimeOverseer.Server.Services;
@@ -234,8 +235,8 @@ public sealed class SyncJobIntegrationTests : SqliteIntegrationTestBase
             db,
             services.GetRequiredService<IServiceScopeFactory>(),
             new AniListApiService(new HttpClient(), NullLogger<AniListApiService>.Instance),
-            new MyAnimeListApiService(new HttpClient(), new ConfigurationBuilder().Build(), new SettingsService(db, cache)),
-            new AnimeScheduleApiService(new HttpClient(), new SettingsService(db, cache)),
+            new MyAnimeListApiService(new HttpClient(), new ConfigurationBuilder().Build(), new SettingsService(db, cache, new EphemeralDataProtectionProvider())),
+            new AnimeScheduleApiService(new HttpClient(), new SettingsService(db, cache, new EphemeralDataProtectionProvider())),
             new KitsuApiService(new HttpClient(handler)),
             NullLogger<SyncService>.Instance);
 
@@ -284,6 +285,7 @@ public sealed class SyncJobIntegrationTests : SqliteIntegrationTestBase
         services.AddLogging();
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         services.AddScoped<HttpClient>();
+        services.AddDataProtection();
         services.AddScoped<SettingsService>();
         services.AddScoped<AniListApiService>(service => new AniListApiService(cacheHandler is null ? new HttpClient() : new HttpClient(cacheHandler), NullLogger<AniListApiService>.Instance));
         services.AddScoped<JikanApiService>(service => new JikanApiService(cacheHandler is null ? new HttpClient() : new HttpClient(cacheHandler), NullLogger<JikanApiService>.Instance));

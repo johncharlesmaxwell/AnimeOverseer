@@ -75,9 +75,9 @@ public class KitsuApiService : IAnimeDataSource
 
     public Task<List<AnimeRelation>> GetRecommendationsAsync(int animeId) => Task.FromResult(new List<AnimeRelation>());
     public Task<List<AnimeRelation>> GetRelatedAnimeAsync(int animeId) => Task.FromResult(new List<AnimeRelation>());
-    public Task<List<Anime>> GetRecentAsync(int skip, int take) => Task.FromResult(new List<Anime>());
+    public Task<List<Anime>> GetRecentAsync(int skip, int take, AnimeScope? scope = null) => Task.FromResult(new List<Anime>());
     public Task<int> GetTotalCountAsync() => Task.FromResult(0);
-    public Task<List<Anime>> GetFilteredAsync(FilterState state, int skip, int take) => Task.FromResult(new List<Anime>());
+    public Task<List<Anime>> GetFilteredAsync(FilterState state, int skip, int take, AnimeScope? scope = null) => Task.FromResult(new List<Anime>());
     public Task<int> GetFilteredCountAsync(FilterState state) => Task.FromResult(0);
     public Task<List<string>> GetGenreNamesAsync() => Task.FromResult(new List<string>());
     public Task<List<string>> GetThemeNamesAsync() => Task.FromResult(new List<string>());
@@ -143,22 +143,22 @@ public class KitsuApiService : IAnimeDataSource
         return null;
     }
 
-    public Task<List<Anime>> GetMostFavoritedAsync(int skip, int take)
+    public Task<List<Anime>> GetMostFavoritedAsync(int skip, int take, AnimeScope? scope = null)
         => Task.FromResult(new List<Anime>());
 
     public Task<int> GetMostFavoritedCountAsync()
         => Task.FromResult(0);
 
-    public Task<List<Anime>> GetTopUpcomingAsync(int skip, int take)
+    public Task<List<Anime>> GetTopUpcomingAsync(int skip, int take, AnimeScope? scope = null)
         => Task.FromResult(new List<Anime>());
 
-    public Task<int> GetTopUpcomingCountAsync()
+    public Task<int> GetTopUpcomingCountAsync(AnimeScope? scope = null)
         => Task.FromResult(0);
 
-    public Task<List<Anime>> GetQuickFilterAsync(string preset, int skip, int take)
+    public Task<List<Anime>> GetQuickFilterAsync(string preset, int skip, int take, AnimeScope? scope = null)
         => Task.FromResult(new List<Anime>());
 
-    public Task<int> GetQuickFilterCountAsync(string preset)
+    public Task<int> GetQuickFilterCountAsync(string preset, AnimeScope? scope = null)
         => Task.FromResult(0);
 
     public Task<List<QuickFilterRanking>> GetQuickFilterRankingsAsync(int animeId)

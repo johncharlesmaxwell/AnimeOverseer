@@ -76,6 +76,15 @@ public class SyncJobRunnerService(
         using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var monitorCts = new CancellationTokenSource();
         var jobCancellationRequested = false;
+        void CancelJob()
+        {
+            jobCancellationRequested = true;
+            try { jobCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+        // Cancel requests from SyncJobService arrive through the trigger immediately.
+        // The slow database check covers a flag set any other way.
+        using var cancelRegistration = syncJobTrigger.RegisterRunningJob(job.Id, CancelJob);
         var cancellationMonitor = MonitorCancellationAsync(
             job.Id,
             jobCts,
@@ -153,7 +162,10 @@ public class SyncJobRunnerService(
         {
             var settings = await EnglishNameSettings.LoadAsync(db, ct);
             if (!settings.Enabled) return;
-            var result = await services.GetRequiredService<AnimeReviewService>().ApplyEnglishNamePrecheckAsync(settings, ct);
+            // A full sweep runs from the name review page when the settings change.
+            var touchedIds = await AnimeWithNewSourceNamesAsync(db, job, ct);
+            if (touchedIds.Count == 0) return;
+            var result = await services.GetRequiredService<AnimeReviewService>().ApplyEnglishNamePrecheckAsync(settings, ct, touchedIds);
             if (result.Total + result.ReturnedToReview == 0) return;
             db.SyncJobLogs.Add(new SyncJobLog
             {
@@ -168,6 +180,31 @@ public class SyncJobRunnerService(
         {
             logger.LogWarning(ex, "English-name pre-check after sync job {Id} failed", job.Id);
         }
+    }
+
+    /// <summary>
+    /// The anime whose source names a job may have changed, so the pre-check only has to
+    /// look at those. The job's synced IDs alone are not enough: the per-anime jobs
+    /// (recommendations, relations) record the anime they started from, not the titles
+    /// they imported, so every anime with a source title written since the job started
+    /// is included too.
+    /// </summary>
+    private static async Task<HashSet<int>> AnimeWithNewSourceNamesAsync(AnimeDbContext db, SyncJob job, CancellationToken ct)
+    {
+        var ids = SyncedIds(job);
+        if (job.StartedAt is DateTime startedAt)
+            ids.UnionWith(await db.AnimeSourceTitles.AsNoTracking()
+                .Where(title => title.UpdatedAt >= startedAt)
+                .Select(title => title.AnimeId)
+                .ToListAsync(ct));
+        return ids;
+    }
+
+    private static HashSet<int> SyncedIds(SyncJob job)
+    {
+        if (string.IsNullOrWhiteSpace(job.SyncedAnimeIds)) return [];
+        try { return System.Text.Json.JsonSerializer.Deserialize<HashSet<int>>(job.SyncedAnimeIds) ?? []; }
+        catch (System.Text.Json.JsonException) { return []; }
     }
 
     private static string FormatError(Exception exception)
@@ -208,7 +245,7 @@ public class SyncJobRunnerService(
                     return;
                 }
 
-                await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+                await Task.Delay(TimeSpan.FromSeconds(10), ct);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

@@ -21,7 +21,9 @@ public class MyAnimeListApiService(HttpClient httpClient, IConfiguration configu
         var url = $"{BaseUrl}/anime/season/{year}/{season}?limit=100&fields={Fields}";
         while (!string.IsNullOrWhiteSpace(url))
         {
-            using var doc = await GetAsync(url, clientId, ct);
+            // MAL answers 404 for seasons it has no listings for yet (e.g. far-future years).
+            using var doc = await GetAsync(url, clientId, ct, notFoundAsNull: true);
+            if (doc is null) break;
             result.AddRange(doc.RootElement.GetProperty("data").EnumerateArray().Select(x => Map(x.GetProperty("node"))));
             url = doc.RootElement.TryGetProperty("paging", out var paging) && paging.TryGetProperty("next", out var next) ? next.GetString() ?? "" : "";
         }
@@ -44,10 +46,14 @@ public class MyAnimeListApiService(HttpClient httpClient, IConfiguration configu
     }
 
     private async Task<JsonDocument> GetAsync(string url, string clientId, CancellationToken ct)
+        => (await GetAsync(url, clientId, ct, notFoundAsNull: false))!;
+
+    private async Task<JsonDocument?> GetAsync(string url, string clientId, CancellationToken ct, bool notFoundAsNull)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Add("X-MAL-CLIENT-ID", clientId);
-        var response = await httpClient.SendAsync(request, ct);
+        using var response = await httpClient.SendAsync(request, ct);
+        if (notFoundAsNull && response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
     }

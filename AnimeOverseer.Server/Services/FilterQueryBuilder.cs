@@ -6,7 +6,11 @@ namespace AnimeOverseer.Server.Services;
 
 public static class FilterQueryBuilder
 {
-    public static IQueryable<Anime> Apply(IQueryable<Anime> query, FilterState state)
+    /// <param name="libraryAnimeIds">
+    /// IDs of anime in Sonarr or Radarr. When given, In Library conditions become part of the
+    /// query; when null they are left out, for the caller to apply after loading.
+    /// </param>
+    public static IQueryable<Anime> Apply(IQueryable<Anime> query, FilterState state, IReadOnlyCollection<int>? libraryAnimeIds = null)
     {
         var activeGroups = state.Groups
             .Where(FilterState.IsActiveGroup)
@@ -15,9 +19,10 @@ public static class FilterQueryBuilder
         if (activeGroups.Count == 0) return query;
 
         var param = Expression.Parameter(typeof(Anime), "a");
+        var library = libraryAnimeIds is null ? null : new LibraryIds(libraryAnimeIds.ToList());
 
         var groupExprs = activeGroups
-            .Select(g => BuildGroup(g, param))
+            .Select(g => BuildGroup(g, param, library))
             .OfType<Expression>()
             .ToList();
 
@@ -32,12 +37,12 @@ public static class FilterQueryBuilder
         return query.Where(Expression.Lambda<Func<Anime, bool>>(body, param));
     }
 
-    private static Expression? BuildGroup(FilterGroup group, ParameterExpression param)
+    private static Expression? BuildGroup(FilterGroup group, ParameterExpression param, LibraryIds? library)
     {
         var exprs = group.Conditions
             .Where(FilterState.IsActiveCondition)
-            .Select(c => BuildCondition(c, param))
-            .Concat(group.Subgroups.Where(FilterState.IsActiveGroup).Select(g => BuildGroup(g, param)))
+            .Select(c => BuildCondition(c, param, library))
+            .Concat(group.Subgroups.Where(FilterState.IsActiveGroup).Select(g => BuildGroup(g, param, library)))
             .OfType<Expression>()
             .ToList();
 
@@ -50,23 +55,22 @@ public static class FilterQueryBuilder
                 : Expression.OrElse);
     }
 
-    private static Expression? BuildCondition(FilterCondition c, ParameterExpression param)
+    private static Expression? BuildCondition(FilterCondition c, ParameterExpression param, LibraryIds? library)
     {
         if (!FilterState.IsActiveCondition(c)) return null;
 
         if (c.Operator is FilterOperator.ContainsData or FilterOperator.DoesNotContainData)
-            return BuildConditionValue(c, c.Value.Trim(), param);
+            return BuildConditionValue(c, c.Value.Trim(), param, library);
 
         var expressions = c.EffectiveValues.Where(value => !string.IsNullOrWhiteSpace(value))
-            .Select(value => BuildConditionValue(c, value.Trim(), param)).OfType<Expression>().ToList();
+            .Select(value => BuildConditionValue(c, value.Trim(), param, library)).OfType<Expression>().ToList();
         if (expressions.Count == 0) return null;
         return expressions.Count == 1 ? expressions[0] : expressions.Aggregate(c.ValueLogic == ValueLogic.All
             ? (Func<Expression, Expression, Expression>)Expression.AndAlso : Expression.OrElse);
     }
 
-    private static Expression? BuildConditionValue(FilterCondition c, string val, ParameterExpression param)
+    private static Expression? BuildConditionValue(FilterCondition c, string val, ParameterExpression param, LibraryIds? library)
     {
-
         var season = Expression.Property(param, "Season");
 
         return c.Field switch
@@ -89,11 +93,40 @@ public static class FilterQueryBuilder
             FilterField.CachedAt     => NullableDateExpr(Expression.Property(param, "CachedAt"), c.Operator, val),
             FilterField.CreatedAt    => DateExpr(Expression.Property(param, "CreatedAt"), c.Operator, val),
             FilterField.ModifiedAt   => DateExpr(Expression.Property(param, "ModifiedAt"), c.Operator, val),
-            FilterField.InLibrary    => null,
+            FilterField.InLibrary    => library is null ? null : LibraryExpr(param, library, c.Operator, val),
             FilterField.Genres       => TagExpr(param, "AnimeGenres", "Genre", c.Operator, val),
             FilterField.Themes       => TagExpr(param, "AnimeThemes", "Theme", c.Operator, val),
             FilterField.Demographics => TagExpr(param, "AnimeDemographics", "Demographic", c.Operator, val),
             _                        => null
+        };
+    }
+
+    /// <summary>Holds the IDs as a captured member, so EF Core sends them as one query parameter.</summary>
+    private sealed class LibraryIds(List<int> ids)
+    {
+        public List<int> Ids { get; } = ids;
+    }
+
+    private static readonly MethodInfo ListContains = typeof(List<int>).GetMethod(nameof(List<int>.Contains))!;
+
+    /// <summary>Matches <see cref="FilterEngine"/>: the value is true/false or yes/no; only Equals and NotEquals filter.</summary>
+    private static Expression LibraryExpr(ParameterExpression param, LibraryIds library, FilterOperator op, string val)
+    {
+        if (!bool.TryParse(val, out var target))
+            target = val.Equals("yes", StringComparison.OrdinalIgnoreCase);
+        var ids = Expression.Property(Expression.Constant(library), nameof(LibraryIds.Ids));
+        Expression inLibrary = Expression.Call(ids, ListContains, Expression.Property(param, nameof(Anime.Id)));
+        var wantInLibrary = op switch
+        {
+            FilterOperator.Equals => target,
+            FilterOperator.NotEquals => !target,
+            _ => (bool?)null
+        };
+        return wantInLibrary switch
+        {
+            true => inLibrary,
+            false => Expression.Not(inLibrary),
+            null => Expression.Constant(true)
         };
     }
 

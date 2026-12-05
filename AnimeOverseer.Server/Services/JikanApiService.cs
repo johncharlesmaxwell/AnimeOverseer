@@ -148,15 +148,41 @@ public class JikanApiService : IAnimeDataSource
         return null;
     }
 
-    public async Task<List<AnimeRelation>> GetRelationsAsync(int malId)
+    // Jikan allows 3 requests/second and 60/minute. The relations sync calls this once per
+    // anime back to back, so space those calls to stay under the per-minute limit.
+    private static readonly TimeSpan RelationsRequestInterval = TimeSpan.FromMilliseconds(1100);
+    private static readonly SemaphoreSlim RelationsGate = new(1, 1);
+    private static DateTimeOffset nextRelationsRequestAt = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// MAL relations for one anime. An unknown MAL ID gives an empty list; any other failure
+    /// (after retries) throws, so a caller never mistakes an outage for "no relations".
+    /// </summary>
+    public async Task<List<AnimeRelation>> GetRelationsAsync(int malId, CancellationToken ct = default)
     {
         var relations = new List<AnimeRelation>();
+        await RelationsGate.WaitAsync(ct);
         try
         {
-            var response = await _httpClient.GetAsync($"https://api.jikan.moe/v4/anime/{malId}/relations");
-            if (!response.IsSuccessStatusCode) return relations;
+            var delay = nextRelationsRequestAt - DateTimeOffset.UtcNow;
+            if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
+            nextRelationsRequestAt = DateTimeOffset.UtcNow + RelationsRequestInterval;
+        }
+        finally { RelationsGate.Release(); }
 
-            var json = await response.Content.ReadAsStringAsync();
+        HttpResponseMessage response;
+        try
+        {
+            response = await GetWithRetryAsync($"https://api.jikan.moe/v4/anime/{malId}/relations", ct);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return relations;
+        }
+
+        using (response)
+        {
+            var json = await response.Content.ReadAsStringAsync(ct);
             using var doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("data", out var data)) return relations;
 
@@ -176,15 +202,14 @@ public class JikanApiService : IAnimeDataSource
                 }
             }
         }
-        catch { }
         return relations;
     }
 
     public Task<List<AnimeRelation>> GetRecommendationsAsync(int animeId) => Task.FromResult(new List<AnimeRelation>());
     public Task<List<AnimeRelation>> GetRelatedAnimeAsync(int animeId) => Task.FromResult(new List<AnimeRelation>());
-    public Task<List<Anime>> GetRecentAsync(int skip, int take) => Task.FromResult(new List<Anime>());
+    public Task<List<Anime>> GetRecentAsync(int skip, int take, AnimeScope? scope = null) => Task.FromResult(new List<Anime>());
     public Task<int> GetTotalCountAsync() => Task.FromResult(0);
-    public Task<List<Anime>> GetFilteredAsync(FilterState state, int skip, int take) => Task.FromResult(new List<Anime>());
+    public Task<List<Anime>> GetFilteredAsync(FilterState state, int skip, int take, AnimeScope? scope = null) => Task.FromResult(new List<Anime>());
     public Task<int> GetFilteredCountAsync(FilterState state) => Task.FromResult(0);
     public Task<List<string>> GetGenreNamesAsync() => Task.FromResult(new List<string>());
     public Task<List<string>> GetThemeNamesAsync() => Task.FromResult(new List<string>());
@@ -311,22 +336,22 @@ public class JikanApiService : IAnimeDataSource
         return result;
     }
 
-    public Task<List<Anime>> GetMostFavoritedAsync(int skip, int take)
+    public Task<List<Anime>> GetMostFavoritedAsync(int skip, int take, AnimeScope? scope = null)
         => Task.FromResult(new List<Anime>());
 
     public Task<int> GetMostFavoritedCountAsync()
         => Task.FromResult(0);
 
-    public Task<List<Anime>> GetTopUpcomingAsync(int skip, int take)
+    public Task<List<Anime>> GetTopUpcomingAsync(int skip, int take, AnimeScope? scope = null)
         => Task.FromResult(new List<Anime>());
 
-    public Task<int> GetTopUpcomingCountAsync()
+    public Task<int> GetTopUpcomingCountAsync(AnimeScope? scope = null)
         => Task.FromResult(0);
 
-    public Task<List<Anime>> GetQuickFilterAsync(string preset, int skip, int take)
+    public Task<List<Anime>> GetQuickFilterAsync(string preset, int skip, int take, AnimeScope? scope = null)
         => Task.FromResult(new List<Anime>());
 
-    public Task<int> GetQuickFilterCountAsync(string preset)
+    public Task<int> GetQuickFilterCountAsync(string preset, AnimeScope? scope = null)
         => Task.FromResult(0);
 
     public Task<List<QuickFilterRanking>> GetQuickFilterRankingsAsync(int animeId)

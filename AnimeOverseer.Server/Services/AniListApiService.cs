@@ -65,9 +65,14 @@ public class AniListApiService(HttpClient httpClient, ILogger<AniListApiService>
         var result = new List<Anime>();
         for (var page = 1; result.Count < maximumItems; page++)
         {
+            // AniList treats an explicit null filter (e.g. "status": null) as matching nothing,
+            // so unset filters must be omitted from the variables rather than sent as null.
+            var variables = new Dictionary<string, object> { ["page"] = page, ["sort"] = new[] { sort } };
+            if (format is not null) variables["format"] = format;
+            if (status is not null) variables["status"] = status;
             var data = await QueryAsync(@"query ($page: Int!, $format: MediaFormat, $status: MediaStatus, $sort: [MediaSort!]) {
                 Page(page: $page, perPage: 50) { pageInfo { hasNextPage } media(type: ANIME, format: $format, status: $status, sort: $sort) { " + MediaFields + " } } }",
-                new { page, format, status, sort = new[] { sort } }, ct);
+                variables, ct);
             var pageData = data.GetProperty("Page");
             result.AddRange(pageData.GetProperty("media").EnumerateArray().Select(MapFromAniList));
             if (!pageData.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean()) break;
@@ -117,12 +122,67 @@ public class AniListApiService(HttpClient httpClient, ILogger<AniListApiService>
         }
     }
 
-    public async Task<List<(Anime Anime, string RelationType)>> GetRelationsAsync(int aniListId, CancellationToken ct = default)
+    // AniList's Page query returns at most 50 media per page.
+    private const int BatchSize = 50;
+
+    /// <summary>
+    /// Anime-to-anime relation edges for up to many roots, 50 roots per request. Nodes
+    /// carry only identity and title; manga, novel and other non-anime nodes are left out
+    /// (their idMal is a MAL manga ID, not an anime ID). Roots AniList no longer has are
+    /// absent from the result.
+    /// </summary>
+    public async Task<Dictionary<int, List<AniListRelationEdge>>> GetRelationEdgesAsync(IReadOnlyCollection<int> aniListIds, CancellationToken ct = default)
     {
-        var data = await QueryAsync("query ($id: Int!) { Media(id: $id, type: ANIME) { relations { edges { relationType node { " + MediaFields + " } } } } }", new { id = aniListId }, ct);
-        return data.GetProperty("Media").GetProperty("relations").GetProperty("edges").EnumerateArray()
-            .Select(x => (MapFromAniList(x.GetProperty("node")), GetString(x, "relationType") ?? "Related"))
-            .ToList();
+        var result = new Dictionary<int, List<AniListRelationEdge>>();
+        foreach (var chunk in aniListIds.Distinct().Chunk(BatchSize))
+        {
+            for (var page = 1; ; page++)
+            {
+                var data = await QueryAsync(@"query ($page: Int!, $ids: [Int]) {
+                    Page(page: $page, perPage: 50) { pageInfo { hasNextPage } media(id_in: $ids, type: ANIME) {
+                        id relations { edges { relationType node { id idMal type title { romaji english native } } } } } } }",
+                    new { page, ids = chunk }, ct);
+                var pageData = data.GetProperty("Page");
+                foreach (var media in pageData.GetProperty("media").EnumerateArray())
+                {
+                    var edges = new List<AniListRelationEdge>();
+                    if (media.TryGetProperty("relations", out var relations) && relations.ValueKind == JsonValueKind.Object &&
+                        relations.TryGetProperty("edges", out var edgeList) && edgeList.ValueKind == JsonValueKind.Array)
+                        foreach (var edge in edgeList.EnumerateArray())
+                        {
+                            if (!edge.TryGetProperty("node", out var node) || node.ValueKind != JsonValueKind.Object || GetString(node, "type") != "ANIME") continue;
+                            var titles = node.GetProperty("title");
+                            edges.Add(new AniListRelationEdge(
+                                node.GetProperty("id").GetInt32(),
+                                GetInt(node, "idMal"),
+                                GetString(titles, "english") ?? GetString(titles, "romaji") ?? GetString(titles, "native") ?? "Unknown",
+                                GetString(edge, "relationType") ?? "Related"));
+                        }
+                    result[media.GetProperty("id").GetInt32()] = edges;
+                }
+                if (!pageData.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean()) break;
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Full catalogue records for many AniList IDs, 50 per request.</summary>
+    public async Task<List<Anime>> GetByAniListIdsAsync(IReadOnlyCollection<int> aniListIds, CancellationToken ct = default)
+    {
+        var result = new List<Anime>();
+        foreach (var chunk in aniListIds.Distinct().Chunk(BatchSize))
+        {
+            for (var page = 1; ; page++)
+            {
+                var data = await QueryAsync(@"query ($page: Int!, $ids: [Int]) {
+                    Page(page: $page, perPage: 50) { pageInfo { hasNextPage } media(id_in: $ids, type: ANIME) { " + MediaFields + " } } }",
+                    new { page, ids = chunk }, ct);
+                var pageData = data.GetProperty("Page");
+                result.AddRange(pageData.GetProperty("media").EnumerateArray().Select(MapFromAniList));
+                if (!pageData.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean()) break;
+            }
+        }
+        return result;
     }
 
     public async Task<List<(Anime Anime, int Rating)>> GetRecommendationsAsync(int aniListId, CancellationToken ct = default)
@@ -273,3 +333,6 @@ public class AniListApiService(HttpClient httpClient, ILogger<AniListApiService>
 
 /// <summary>The AniList and MAL identifiers AniList holds for one anime.</summary>
 public sealed record ProviderIds(int AniListId, int? MalId);
+
+/// <summary>One AniList relation from a root anime to another anime.</summary>
+public sealed record AniListRelationEdge(int AniListId, int? MalId, string Title, string RelationType);

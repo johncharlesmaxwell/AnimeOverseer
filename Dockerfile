@@ -1,7 +1,9 @@
 # See https://aka.ms/customizecontainer to learn how to customize your debug container and how Visual Studio uses this Dockerfile to build your images for faster debugging.
 
 # This stage is used when running from VS in fast mode (Default for Debug configuration)
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
+# Ubuntu 26.04 base: its OpenSSL 3.5 offers the hybrid post-quantum key exchange (X25519MLKEM768)
+# on outbound HTTPS calls. The default 10.0 tag is Ubuntu 24.04 with OpenSSL 3.0, which does not.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-resolute AS base
 WORKDIR /app
 EXPOSE 7272
 EXPOSE 7273

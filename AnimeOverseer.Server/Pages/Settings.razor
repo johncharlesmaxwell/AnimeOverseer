@@ -14,6 +14,7 @@
 @inject MyAnimeListApiService MyAnimeListApiService
 @inject AnimeScheduleApiService AnimeScheduleApiService
 @inject AnimeReviewService AnimeReviewService
+@inject AuthService AuthService
 @implements IDisposable
 
 <PageTitle>Settings - AnimeOverseer</PageTitle>
@@ -58,6 +59,10 @@
            aria-selected="@(_activeTab == SettingsTab.Library)">
             Library
         </a>
+        <a role="tab" class="settings-tab @TabClass(SettingsTab.Security)" href="@TabUrl(SettingsTab.Security)"
+           aria-selected="@(_activeTab == SettingsTab.Security)">
+            Security
+        </a>
     </div>
 
     <div class="settings-content">
@@ -92,8 +97,50 @@
                 <textarea class="form-input" rows="8" style="display:block;width:100%;margin-top:.35rem" @bind="_nsfwThemes"></textarea>
             </label>
         </div>
+        <label style="display:flex;gap:.5rem;align-items:flex-start;margin-top:1rem;color:#ddd">
+            <input type="checkbox" style="margin-top:.3rem" @bind="_nsfwCollectionDefault" />
+            <span>Exclude NSFW from new collections<br /><small style="color:#aaa">New collections start with filters that leave out these genres and themes. You can still remove them while creating the collection; existing collections are not changed.</small></span>
+        </label>
         <div style="display:flex;gap:.5rem;align-items:center;margin-top:1rem"><button class="btn btn-primary" @onclick="SaveNsfwFiltersAsync">Save NSFW filters</button><button class="btn btn-secondary" @onclick="RestoreNsfwDefaultsAsync">Restore defaults</button>@if (_nsfwResult is not null) { @TestResultBadge(_nsfwResult) }</div>
     </section>
+    }
+
+    @if (_activeTab == SettingsTab.Security)
+    {
+    <h2>Security</h2>
+    <div class="settings-card-grid" style="grid-template-columns:repeat(auto-fit,minmax(20rem,1fr));align-items:start">
+        <section class="settings-card">
+            <h3 style="margin-top:0">Account</h3>
+            <p style="color:#aaa;margin-top:0">User name: <strong style="color:#ddd">@(_authUsername ?? "—")</strong></p>
+            <div style="display:flex;flex-direction:column;gap:.6rem">
+                <label style="font-size:.85em;color:#aaa">Current password<input class="form-input" style="display:block;width:100%" type="password" autocomplete="current-password" @bind="_currentPassword" /></label>
+                <label style="font-size:.85em;color:#aaa">New password<input class="form-input" style="display:block;width:100%" type="password" autocomplete="new-password" @bind="_newPassword" /></label>
+                <label style="font-size:.85em;color:#aaa">Confirm new password<input class="form-input" style="display:block;width:100%" type="password" autocomplete="new-password" @bind="_confirmPassword" /></label>
+            </div>
+            <p style="font-size:.8em;color:#888">At least @AuthService.MinimumPasswordLength characters. Changing the password signs out every browser, including this one.</p>
+            <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
+                <button class="btn btn-primary" @onclick="ChangePasswordAsync" disabled="@_securitySaving">Change password</button>
+                @TestResultBadge(_passwordResult)
+            </div>
+        </section>
+
+        <section class="settings-card">
+            <h3 style="margin-top:0">Access without signing in</h3>
+            <label style="display:flex;gap:.5rem;align-items:flex-start">
+                <input type="checkbox" style="margin-top:.3rem" @bind="_bypassLocalNetwork" />
+                <span>Don’t require sign-in from the local network<br /><small style="color:#888">Private addresses: 192.168.x.x, 10.x.x.x, 172.16–31.x.x, 127.x.x.x, link-local and private IPv6 ranges.</small></span>
+            </label>
+            <label style="display:block;margin-top:.9rem;font-size:.85em;color:#aaa">Additional trusted networks
+                <textarea class="form-input" rows="3" style="display:block;width:100%;margin-top:.3rem" @bind="_trustedNetworks" placeholder="100.64.0.0/10"></textarea>
+            </label>
+            <p style="font-size:.8em;color:#888;margin:.35rem 0 0">One IP address or CIDR range per line, for example a VPN or Tailscale range. These are trusted even when the option above is off.</p>
+            <p style="font-size:.8em;color:#f5c26b;margin:.75rem 0">Requests that arrive through a reverse proxy or tunnel always need a sign-in, because the app cannot tell where they started. If your proxy does not send an <code>X-Forwarded-For</code> header, its visitors will look local, so leave this off in that case.</p>
+            <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
+                <button class="btn btn-primary" @onclick="SaveAccessOptionsAsync" disabled="@_securitySaving">Save</button>
+                @TestResultBadge(_accessResult)
+            </div>
+        </section>
+    </div>
     }
 
     @if (_activeTab == SettingsTab.Sources)
@@ -325,7 +372,10 @@
             <p style="font-size:.82em;color:#aaa;margin-top:0">Catalogue access only. Use the application API token from AnimeSchedule.</p>
             <div style="margin-bottom:.75rem">
                 <label style="display:block;font-size:.85em;color:#aaa;margin-bottom:.25rem">Application API token</label>
-                <input class="form-input" style="width:100%" @bind="_animeScheduleApplicationToken" type="password" autocomplete="new-password" />
+                <div style="display:flex;gap:.25rem;align-items:center">
+                    <input class="form-input" style="width:100%" @bind="_animeScheduleApplicationToken" type="password" autocomplete="new-password" placeholder="@SecretPlaceholder(_animeScheduleTokenStored)" />
+                    @if (!string.IsNullOrEmpty(_animeScheduleTokenStored)) { <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" @onclick="@(() => ClearSecretAsync("animeschedule"))">Remove</button> }
+                </div>
             </div>
             <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
                 <button class="btn btn-primary" @onclick="SaveAnimeSchedule" style="font-size:.85em" disabled="@_animeScheduleSaving">@(_animeScheduleSaving ? "Validating…" : "Save & Validate")</button>
@@ -463,10 +513,11 @@
             <div style="margin-bottom:.75rem;display:flex;align-items:center;autocomplete:off">                
                 <label style="display:block;font-size:.85em;color:#aaa;margin-bottom:.25rem;flex:1">API Key</label>
                 <div style="display:flex;align-items:center;gap:.25rem;">
-                    <input class="form-input" style="flex:1" @bind="_sonarrKey" type=@(_showSonarrKey ? "text" : "password") placeholder="••••••••" autocomplete="off" />
-                    <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" @onclick="() => _showSonarrKey = !_showSonarrKey">
+                    <input class="form-input" style="flex:1" @bind="_sonarrKey" @bind:event="oninput" type=@(_showSonarrKey ? "text" : "password") placeholder="@SecretPlaceholder(_sonarrKeyStored)" autocomplete="off" />
+                    <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" disabled="@string.IsNullOrEmpty(_sonarrKey)" title="@(string.IsNullOrEmpty(_sonarrKey) ? RevealHint : null)" @onclick="() => _showSonarrKey = !_showSonarrKey">
                         @(_showSonarrKey ? "Hide" : "Show")
                     </button>
+                    @if (!string.IsNullOrEmpty(_sonarrKeyStored)) { <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" @onclick="@(() => ClearSecretAsync("sonarr"))">Remove</button> }
                 </div>
             </div>
             <details style="margin-bottom:.75rem">
@@ -512,10 +563,11 @@
             <div style="margin-bottom:.75rem;display:flex;align-items:center;autocomplete:off">
                 <label style="display:block;font-size:.85em;color:#aaa;margin-bottom:.25rem;flex:1">API Key</label>
                 <div style="display:flex;align-items:center;gap:.25rem;">
-                    <input class="form-input" style="flex:1" @bind="_radarrKey" type=@(_showRadarrKey ? "text" : "password") placeholder="••••••••" autocomplete="off" />
-                    <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" @onclick="() => _showRadarrKey = !_showRadarrKey">
+                    <input class="form-input" style="flex:1" @bind="_radarrKey" @bind:event="oninput" type=@(_showRadarrKey ? "text" : "password") placeholder="@SecretPlaceholder(_radarrKeyStored)" autocomplete="off" />
+                    <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" disabled="@string.IsNullOrEmpty(_radarrKey)" title="@(string.IsNullOrEmpty(_radarrKey) ? RevealHint : null)" @onclick="() => _showRadarrKey = !_showRadarrKey">
                         @(_showRadarrKey ? "Hide" : "Show")
                     </button>
+                    @if (!string.IsNullOrEmpty(_radarrKeyStored)) { <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" @onclick="@(() => ClearSecretAsync("radarr"))">Remove</button> }
                 </div>
             </div>
             <details style="margin-bottom:.75rem">
@@ -558,10 +610,11 @@
             <div style="margin-bottom:.75rem;display:flex;align-items:center;autocomplete:off">
                 <label style="display:block;font-size:.85em;color:#aaa;margin-bottom:.25rem;flex:1">Token</label>
                 <div style="display:flex;align-items:center;gap:.25rem;">
-                    <input class="form-input" style="flex:1" @bind="_plexToken" type=@(_showPlexToken ? "text" : "password") placeholder="••••••••" autocomplete="off" />
-                    <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" @onclick="() => _showPlexToken = !_showPlexToken">
+                    <input class="form-input" style="flex:1" @bind="_plexToken" @bind:event="oninput" type=@(_showPlexToken ? "text" : "password") placeholder="@SecretPlaceholder(_plexTokenStored)" autocomplete="off" />
+                    <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" disabled="@string.IsNullOrEmpty(_plexToken)" title="@(string.IsNullOrEmpty(_plexToken) ? RevealHint : null)" @onclick="() => _showPlexToken = !_showPlexToken">
                         @(_showPlexToken ? "Hide" : "Show")
                     </button>
+                    @if (!string.IsNullOrEmpty(_plexTokenStored)) { <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" @onclick="@(() => ClearSecretAsync("plex"))">Remove</button> }
                 </div>
             </div>
             <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
@@ -583,10 +636,11 @@
             <div style="margin-bottom:.75rem;display:flex;align-items:center;autocomplete:off">
                 <label style="display:block;font-size:.85em;color:#aaa;margin-bottom:.25rem;flex:1">API Key</label>
                 <div style="display:flex;align-items:center;gap:.25rem;">
-                    <input class="form-input" style="flex:1" @bind="_jellyfinKey" type=@(_showJellyfinKey ? "text" : "password") placeholder="••••••••" autocomplete="off" />
-                    <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" @onclick="() => _showJellyfinKey = !_showJellyfinKey">
+                    <input class="form-input" style="flex:1" @bind="_jellyfinKey" @bind:event="oninput" type=@(_showJellyfinKey ? "text" : "password") placeholder="@SecretPlaceholder(_jellyfinKeyStored)" autocomplete="off" />
+                    <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" disabled="@string.IsNullOrEmpty(_jellyfinKey)" title="@(string.IsNullOrEmpty(_jellyfinKey) ? RevealHint : null)" @onclick="() => _showJellyfinKey = !_showJellyfinKey">
                         @(_showJellyfinKey ? "Hide" : "Show")
                     </button>
+                    @if (!string.IsNullOrEmpty(_jellyfinKeyStored)) { <button class="btn btn-secondary" style="font-size:.75em;padding:.2rem .4rem" @onclick="@(() => ClearSecretAsync("jellyfin"))">Remove</button> }
                 </div>
             </div>
             <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
@@ -604,7 +658,7 @@
 </div>
 
 @code {
-    private enum SettingsTab { Sources, Servers, History, Storage, Matching, Review, Names, Library }
+    private enum SettingsTab { Sources, Servers, History, Storage, Matching, Review, Names, Library, Security }
 
     [Parameter, SupplyParameterFromQuery(Name = "tab")]
     public string? Tab { get; set; }
@@ -647,7 +701,20 @@
     private string _jellyfinUrl = "", _jellyfinKey = "";
     private string _malClientId = "";
     private string _animeScheduleApplicationToken = "";
+
+    // Saved API keys and tokens stay in server memory and are never rendered: the inputs start empty and a
+    // blank input keeps the saved value. The saved URLs pin where a saved key may be sent.
+    private string _sonarrKeyStored = "", _radarrKeyStored = "", _plexTokenStored = "", _jellyfinKeyStored = "", _animeScheduleTokenStored = "";
+    private string _sonarrUrlStored = "", _radarrUrlStored = "", _plexUrlStored = "", _jellyfinUrlStored = "";
+
+    private string? _authUsername;
+    private string _currentPassword = "", _newPassword = "", _confirmPassword = "";
+    private bool _bypassLocalNetwork;
+    private string _trustedNetworks = "";
+    private bool _securitySaving;
+    private (bool Ok, string Msg)? _passwordResult, _accessResult;
     private string _nsfwGenres = "", _nsfwThemes = "";
+    private bool _nsfwCollectionDefault;
     private bool _malSaving, _animeScheduleSaving;
     private (bool Ok, string Msg)? _malResult, _animeScheduleResult, _nsfwResult;
 
@@ -655,6 +722,8 @@
     private (bool Ok, string Msg)? _sonarrResult, _radarrResult, _plexResult, _jellyfinResult;
 
     // Visibility toggles for API keys
+    // Saved secrets never reach the browser, so Show can only reveal what is being typed.
+    private const string RevealHint = "Saved keys aren't shown for security. Type a new key to see it.";
     private bool _showSonarrKey = false;
     private bool _showRadarrKey = false;
     private bool _showPlexToken = false;
@@ -672,6 +741,7 @@
         SettingsTab.Review => "/settings?tab=review",
         SettingsTab.Names => "/settings?tab=names",
         SettingsTab.Library => "/settings?tab=library",
+        SettingsTab.Security => "/settings?tab=security",
         _ => "/settings"
     };
 
@@ -688,6 +758,7 @@
             "review" => SettingsTab.Review,
             "names" => SettingsTab.Names,
             "library" => SettingsTab.Library,
+            "security" => SettingsTab.Security,
             _ => SettingsTab.Sources
         };
     }
@@ -780,10 +851,10 @@
 
     private async Task LoadSettingsAsync()
     {
-        _sonarrUrl   = await SettingsService.GetAsync("sonarr.url")    ?? "";
-        _sonarrKey   = await SettingsService.GetAsync("sonarr.apikey") ?? "";
-        _radarrUrl   = await SettingsService.GetAsync("radarr.url")    ?? "";
-        _radarrKey   = await SettingsService.GetAsync("radarr.apikey") ?? "";
+        _sonarrUrl = _sonarrUrlStored = await SettingsService.GetAsync("sonarr.url") ?? "";
+        _sonarrKeyStored = await SettingsService.GetAsync("sonarr.apikey") ?? "";
+        _radarrUrl = _radarrUrlStored = await SettingsService.GetAsync("radarr.url") ?? "";
+        _radarrKeyStored = await SettingsService.GetAsync("radarr.apikey") ?? "";
         _sonarrQualityProfileId = await SettingsService.GetAsync("sonarr.qualityProfileId") ?? "";
         _sonarrRootFolderPath = await SettingsService.GetAsync("sonarr.rootFolderPath") ?? "";
         _sonarrSeriesType = await SettingsService.GetAsync("sonarr.seriesType") ?? "anime";
@@ -795,16 +866,21 @@
         _radarrRootFolderPath = await SettingsService.GetAsync("radarr.rootFolderPath") ?? "";
         _radarrMonitored = ReadBool(await SettingsService.GetAsync("radarr.monitored"), true);
         _radarrSearchForMovie = ReadBool(await SettingsService.GetAsync("radarr.searchForMovie"), true);
-        _plexUrl     = await SettingsService.GetAsync("plex.url")      ?? "";
-        _plexToken   = await SettingsService.GetAsync("plex.token")    ?? "";
-        _jellyfinUrl = await SettingsService.GetAsync("jellyfin.url")  ?? "";
-        _jellyfinKey = await SettingsService.GetAsync("jellyfin.apikey") ?? "";
+        _plexUrl = _plexUrlStored = await SettingsService.GetAsync("plex.url") ?? "";
+        _plexTokenStored = await SettingsService.GetAsync("plex.token") ?? "";
+        _jellyfinUrl = _jellyfinUrlStored = await SettingsService.GetAsync("jellyfin.url") ?? "";
+        _jellyfinKeyStored = await SettingsService.GetAsync("jellyfin.apikey") ?? "";
         _malClientId = await SettingsService.GetAsync("myanimelist.clientId") ?? "";
-        _animeScheduleApplicationToken = await SettingsService.GetAsync("animeschedule.applicationToken") ?? "";
+        _animeScheduleTokenStored = await SettingsService.GetAsync("animeschedule.applicationToken") ?? "";
+        _authUsername = await AuthService.GetUsernameAsync();
+        var access = await AuthService.GetAccessOptionsAsync();
+        _bypassLocalNetwork = access.BypassLocalNetwork;
+        _trustedNetworks = access.TrustedNetworks;
         _nsfwGenres = NsfwFilterSettings.ToLines(NsfwFilterSettings.Read(
             await SettingsService.GetAsync(NsfwFilterSettings.GenreSettingKey), NsfwFilterSettings.DefaultGenres));
         _nsfwThemes = NsfwFilterSettings.ToLines(NsfwFilterSettings.Read(
             await SettingsService.GetAsync(NsfwFilterSettings.ThemeSettingKey), NsfwFilterSettings.DefaultThemes));
+        _nsfwCollectionDefault = NsfwFilterSettings.ReadFlag(await SettingsService.GetAsync(NsfwFilterSettings.CollectionDefaultSettingKey));
     }
 
     private async Task LoadStorageUsageAsync()
@@ -1047,8 +1123,14 @@
 
     private async Task SaveSonarr()
     {
-        await SettingsService.SetAsync("sonarr.url", _sonarrUrl.Trim());
-        await SettingsService.SetAsync("sonarr.apikey", _sonarrKey.Trim());
+        if (!TryPrepareConnection(_sonarrUrl, _sonarrKey, _sonarrKeyStored, _sonarrUrlStored, out var url, out var key, out var error))
+        {
+            _sonarrResult = (false, error);
+            return;
+        }
+        await SettingsService.SetAsync("sonarr.url", url);
+        await SettingsService.SetAsync("sonarr.apikey", key);
+        (_sonarrUrl, _sonarrUrlStored, _sonarrKeyStored, _sonarrKey) = (url, url, key, "");
         await SettingsService.SetAsync("sonarr.qualityProfileId", _sonarrQualityProfileId.Trim());
         await SettingsService.SetAsync("sonarr.rootFolderPath", _sonarrRootFolderPath.Trim());
         await SettingsService.SetAsync("sonarr.seriesType", _sonarrSeriesType);
@@ -1061,8 +1143,14 @@
 
     private async Task SaveRadarr()
     {
-        await SettingsService.SetAsync("radarr.url", _radarrUrl.Trim());
-        await SettingsService.SetAsync("radarr.apikey", _radarrKey.Trim());
+        if (!TryPrepareConnection(_radarrUrl, _radarrKey, _radarrKeyStored, _radarrUrlStored, out var url, out var key, out var error))
+        {
+            _radarrResult = (false, error);
+            return;
+        }
+        await SettingsService.SetAsync("radarr.url", url);
+        await SettingsService.SetAsync("radarr.apikey", key);
+        (_radarrUrl, _radarrUrlStored, _radarrKeyStored, _radarrKey) = (url, url, key, "");
         await SettingsService.SetAsync("radarr.qualityProfileId", _radarrQualityProfileId.Trim());
         await SettingsService.SetAsync("radarr.rootFolderPath", _radarrRootFolderPath.Trim());
         await SettingsService.SetAsync("radarr.monitored", _radarrMonitored.ToString());
@@ -1072,16 +1160,99 @@
 
     private async Task SavePlex()
     {
-        await SettingsService.SetAsync("plex.url", _plexUrl.Trim());
-        await SettingsService.SetAsync("plex.token", _plexToken.Trim());
+        if (!TryPrepareConnection(_plexUrl, _plexToken, _plexTokenStored, _plexUrlStored, out var url, out var key, out var error))
+        {
+            _plexResult = (false, error);
+            return;
+        }
+        await SettingsService.SetAsync("plex.url", url);
+        await SettingsService.SetAsync("plex.token", key);
+        (_plexUrl, _plexUrlStored, _plexTokenStored, _plexToken) = (url, url, key, "");
         _plexResult = (true, "Saved");
     }
 
     private async Task SaveJellyfin()
     {
-        await SettingsService.SetAsync("jellyfin.url", _jellyfinUrl.Trim());
-        await SettingsService.SetAsync("jellyfin.apikey", _jellyfinKey.Trim());
+        if (!TryPrepareConnection(_jellyfinUrl, _jellyfinKey, _jellyfinKeyStored, _jellyfinUrlStored, out var url, out var key, out var error))
+        {
+            _jellyfinResult = (false, error);
+            return;
+        }
+        await SettingsService.SetAsync("jellyfin.url", url);
+        await SettingsService.SetAsync("jellyfin.apikey", key);
+        (_jellyfinUrl, _jellyfinUrlStored, _jellyfinKeyStored, _jellyfinKey) = (url, url, key, "");
         _jellyfinResult = (true, "Saved");
+    }
+
+    /// <summary>
+    /// Validates a media-server URL and picks the key to use with it. A blank URL is allowed (it switches the
+    /// connection off); otherwise the URL must be a plain http(s) address and a saved key is only reused for
+    /// the saved URL.
+    /// </summary>
+    private static bool TryPrepareConnection(string url, string typedKey, string storedKey, string storedUrl, out string normalizedUrl, out string key, out string error)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            normalizedUrl = "";
+            key = string.IsNullOrWhiteSpace(typedKey) ? storedKey : typedKey.Trim();
+            error = "";
+            return true;
+        }
+
+        key = "";
+        return IntegrationUrl.TryNormalize(url, out normalizedUrl, out error)
+               && StoredSecret.TryResolve(typedKey, storedKey, normalizedUrl, storedUrl, out key, out error);
+    }
+
+    private static bool TryPrepareTest(string url, string typedKey, string storedKey, string storedUrl, out string normalizedUrl, out string key, out string error)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            (normalizedUrl, key, error) = ("", "", "URL is required");
+            return false;
+        }
+        return TryPrepareConnection(url, typedKey, storedKey, storedUrl, out normalizedUrl, out key, out error);
+    }
+
+    private static string SecretPlaceholder(string stored)
+        => string.IsNullOrEmpty(stored) ? "Not set" : "Saved — type to replace";
+
+    private async Task ClearSecretAsync(string name)
+    {
+        switch (name)
+        {
+            case "sonarr": await SettingsService.SetAsync("sonarr.apikey", ""); _sonarrKeyStored = _sonarrKey = ""; _sonarrResult = (true, "API key removed"); break;
+            case "radarr": await SettingsService.SetAsync("radarr.apikey", ""); _radarrKeyStored = _radarrKey = ""; _radarrResult = (true, "API key removed"); break;
+            case "plex": await SettingsService.SetAsync("plex.token", ""); _plexTokenStored = _plexToken = ""; _plexResult = (true, "Token removed"); break;
+            case "jellyfin": await SettingsService.SetAsync("jellyfin.apikey", ""); _jellyfinKeyStored = _jellyfinKey = ""; _jellyfinResult = (true, "API key removed"); break;
+            case "animeschedule": await SettingsService.SetAsync("animeschedule.applicationToken", ""); _animeScheduleTokenStored = _animeScheduleApplicationToken = ""; _animeScheduleResult = (true, "Token removed"); break;
+        }
+    }
+
+    // ── Security ──────────────────────────────────────────────────────────
+
+    private async Task ChangePasswordAsync()
+    {
+        _securitySaving = true;
+        try
+        {
+            var error = await AuthService.ChangePasswordAsync(_currentPassword, _newPassword, _confirmPassword);
+            _passwordResult = error is null ? (true, "Password changed. Sign in again with the new password.") : (false, error);
+            if (error is null) _currentPassword = _newPassword = _confirmPassword = "";
+        }
+        finally { _securitySaving = false; }
+    }
+
+    private async Task SaveAccessOptionsAsync()
+    {
+        _securitySaving = true;
+        try
+        {
+            var error = await AuthService.SaveAccessOptionsAsync(_bypassLocalNetwork, _trustedNetworks);
+            if (error is null) _trustedNetworks = (await AuthService.GetAccessOptionsAsync()).TrustedNetworks;
+            _accessResult = error is null ? (true, "Saved") : (false, error);
+        }
+        finally { _securitySaving = false; }
     }
 
     private static bool ReadBool(string? value, bool defaultValue) =>
@@ -1089,8 +1260,14 @@
 
     private async Task LoadQualityProfilesAsync(bool sonarr)
     {
-        var url = sonarr ? _sonarrUrl : _radarrUrl;
-        var apiKey = sonarr ? _sonarrKey : _radarrKey;
+        var ready = sonarr
+            ? TryPrepareConnection(_sonarrUrl, _sonarrKey, _sonarrKeyStored, _sonarrUrlStored, out var url, out var apiKey, out var error)
+            : TryPrepareConnection(_radarrUrl, _radarrKey, _radarrKeyStored, _radarrUrlStored, out url, out apiKey, out error);
+        if (!ready)
+        {
+            SetProfileLoadError(sonarr, error);
+            return;
+        }
 
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(apiKey))
         {
@@ -1101,10 +1278,10 @@
         SetProfileLoadState(sonarr, true, null);
         try
         {
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
             client.Timeout = TimeSpan.FromSeconds(10);
-            client.DefaultRequestHeaders.Add("X-Api-Key", apiKey.Trim());
-            var response = await client.GetAsync($"{NormalizeUrl(url)}/api/v3/qualityprofile");
+            client.DefaultRequestHeaders.Add("X-Api-Key", apiKey);
+            var response = await client.GetAsync($"{url}/api/v3/qualityprofile");
             if (!response.IsSuccessStatusCode)
             {
                 SetProfileLoadError(sonarr, $"Could not load profiles (HTTP {(int)response.StatusCode}).");
@@ -1154,7 +1331,12 @@
     {
         _animeScheduleSaving = true;
         _animeScheduleResult = null;
-        await SettingsService.SetAsync("animeschedule.applicationToken", _animeScheduleApplicationToken.Trim());
+        if (!string.IsNullOrWhiteSpace(_animeScheduleApplicationToken))
+        {
+            _animeScheduleTokenStored = _animeScheduleApplicationToken.Trim();
+            await SettingsService.SetAsync("animeschedule.applicationToken", _animeScheduleTokenStored);
+            _animeScheduleApplicationToken = "";
+        }
         try
         {
             await AnimeScheduleApiService.TestConnectionAsync();
@@ -1170,6 +1352,7 @@
         var themes = NsfwFilterSettings.FromLines(_nsfwThemes);
         await SettingsService.SetAsync(NsfwFilterSettings.GenreSettingKey, JsonSerializer.Serialize(genres));
         await SettingsService.SetAsync(NsfwFilterSettings.ThemeSettingKey, JsonSerializer.Serialize(themes));
+        await SettingsService.SetAsync(NsfwFilterSettings.CollectionDefaultSettingKey, _nsfwCollectionDefault.ToString().ToLowerInvariant());
         _nsfwGenres = NsfwFilterSettings.ToLines(genres);
         _nsfwThemes = NsfwFilterSettings.ToLines(themes);
         _nsfwResult = (true, "Saved");
@@ -1188,28 +1371,36 @@
     private async Task TestSonarr()
     {
         _sonarrTesting = true; _sonarrResult = null;
-        _sonarrResult = await TestArrAsync(NormalizeUrl(_sonarrUrl), _sonarrKey, "Sonarr");
+        _sonarrResult = TryPrepareTest(_sonarrUrl, _sonarrKey, _sonarrKeyStored, _sonarrUrlStored, out var url, out var key, out var error)
+            ? await TestArrAsync(url, key, "Sonarr")
+            : (false, error);
         _sonarrTesting = false;
     }
 
     private async Task TestRadarr()
     {
         _radarrTesting = true; _radarrResult = null;
-        _radarrResult = await TestArrAsync(NormalizeUrl(_radarrUrl), _radarrKey, "Radarr");
+        _radarrResult = TryPrepareTest(_radarrUrl, _radarrKey, _radarrKeyStored, _radarrUrlStored, out var url, out var key, out var error)
+            ? await TestArrAsync(url, key, "Radarr")
+            : (false, error);
         _radarrTesting = false;
     }
 
     private async Task TestPlex()
     {
         _plexTesting = true; _plexResult = null;
-        _plexResult = await TestPlexAsync(NormalizeUrl(_plexUrl), _plexToken);
+        _plexResult = TryPrepareTest(_plexUrl, _plexToken, _plexTokenStored, _plexUrlStored, out var url, out var key, out var error)
+            ? await TestPlexAsync(url, key)
+            : (false, error);
         _plexTesting = false;
     }
 
     private async Task TestJellyfin()
     {
         _jellyfinTesting = true; _jellyfinResult = null;
-        _jellyfinResult = await TestJellyfinAsync(NormalizeUrl(_jellyfinUrl), _jellyfinKey);
+        _jellyfinResult = TryPrepareTest(_jellyfinUrl, _jellyfinKey, _jellyfinKeyStored, _jellyfinUrlStored, out var url, out var key, out var error)
+            ? await TestJellyfinAsync(url, key)
+            : (false, error);
         _jellyfinTesting = false;
     }
 
@@ -1218,7 +1409,7 @@
         if (string.IsNullOrWhiteSpace(url)) return (false, "URL is required");
         try
         {
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
             client.Timeout = TimeSpan.FromSeconds(15); // Match the timeout used in actual service calls
             using var req = new HttpRequestMessage(HttpMethod.Get, $"{url}/api/v3/system/status");
             if (!string.IsNullOrWhiteSpace(apiKey))
@@ -1226,10 +1417,9 @@
             var res = await client.SendAsync(req);
             if (res.IsSuccessStatusCode) return (true, "Connected");
 
-            var body = await SafeReadBodyAsync(res);
+            // Only the status is shown: echoing the response body would let this test read arbitrary internal pages.
             var reason = string.IsNullOrWhiteSpace(res.ReasonPhrase) ? "" : $" {res.ReasonPhrase}";
-            var detail = string.IsNullOrWhiteSpace(body) ? "" : $" — {body}";
-            return (false, $"HTTP {(int)res.StatusCode}{reason}{detail}");
+            return (false, $"HTTP {(int)res.StatusCode}{reason}");
         }
         catch (HttpRequestException ex)
         {
@@ -1248,19 +1438,6 @@
         }
     }
 
-    private static async Task<string> SafeReadBodyAsync(HttpResponseMessage res)
-    {
-        try
-        {
-            var body = await res.Content.ReadAsStringAsync();
-            if (string.IsNullOrWhiteSpace(body)) return string.Empty;
-            body = body.Trim();
-            const int max = 500;
-            return body.Length > max ? body[..max] + "…" : body;
-        }
-        catch { return string.Empty; }
-    }
-
     private static string FormatException(Exception ex)
     {
         var messages = new List<string>();
@@ -1275,7 +1452,7 @@
         if (string.IsNullOrWhiteSpace(url)) return (false, "URL is required");
         try
         {
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
             client.Timeout = TimeSpan.FromSeconds(15); // Match the timeout used in actual service calls
             var testUrl = string.IsNullOrWhiteSpace(token)
                 ? $"{url}/identity"
@@ -1307,7 +1484,7 @@
         if (string.IsNullOrWhiteSpace(url)) return (false, "URL is required");
         try
         {
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(IntegrationUrl.HttpClientName);
             client.Timeout = TimeSpan.FromSeconds(15); // Match the timeout used in actual service calls
             using var req = new HttpRequestMessage(HttpMethod.Get, $"{url}/System/Info/Public");
             if (!string.IsNullOrWhiteSpace(apiKey))
@@ -1341,15 +1518,6 @@
 
     private SyncJob? LastJob(string type)
         => _sourceJobs.FirstOrDefault(j => j.JobType == type && j.Status is "Completed" or "Failed" or "Cancelled");
-
-    private static string NormalizeUrl(string url)
-    {
-        url = url.Trim().TrimEnd('/');
-        if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-            !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            url = "http://" + url;
-        return url;
-    }
 
     private static string FormatAgo(DateTime dt)
     {
@@ -1399,7 +1567,7 @@
     {
         "AniList" => true,
         "MyAnimeList" => !string.IsNullOrWhiteSpace(_malClientId),
-        "AnimeSchedule" => !string.IsNullOrWhiteSpace(_animeScheduleApplicationToken),
+        "AnimeSchedule" => !string.IsNullOrWhiteSpace(_animeScheduleTokenStored),
         _ => false
     };
 }

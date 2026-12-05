@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using AnimeOverseer.Server.Models;
 using AnimeOverseer.Server.Services;
 using AnimeOverseer.Server.Tests.TestInfrastructure;
@@ -64,13 +65,13 @@ public sealed class CollectionPagingTests : SqliteIntegrationTestBase
         await using (var db = CreateDb())
         {
             using var cache = new MemoryCache(new MemoryCacheOptions());
-            var settings = new SettingsService(db, cache);
+            var settings = new SettingsService(db, cache, new EphemeralDataProtectionProvider());
             await settings.SetAsync(CollectionPagingSettings.DefaultKey, "48");
             await settings.SetAsync(CollectionPagingSettings.OverrideKey(1), "12");
         }
         await using var reloaded = CreateDb();
         using var freshCache = new MemoryCache(new MemoryCacheOptions());
-        var saved = new SettingsService(reloaded, freshCache);
+        var saved = new SettingsService(reloaded, freshCache, new EphemeralDataProtectionProvider());
         Assert.Equal(48, CollectionPagingSettings.Read(await saved.GetAsync(CollectionPagingSettings.DefaultKey)));
         Assert.Equal(12, CollectionPagingSettings.Read(await saved.GetAsync(CollectionPagingSettings.OverrideKey(1))));
         Assert.Null(CollectionPagingSettings.Read(await saved.GetAsync(CollectionPagingSettings.OverrideKey(2))));

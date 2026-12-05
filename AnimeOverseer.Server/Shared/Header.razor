@@ -2,6 +2,7 @@
 @inject NavigationManager NavManager
 @inject AnimeOverseer.Server.Services.CollectionService CollectionService
 @inject AnimeOverseer.Server.Services.CollectionDragService CollectionDragService
+@inject AuthenticationStateProvider AuthenticationStateProvider
 @implements IDisposable
 @rendermode InteractiveServer
 <nav class="header-nav">
@@ -47,6 +48,13 @@
             <NavLink href="/settings" class="nav-link">
                 <span class="nav-icon">&#x2699;&#xFE0F;</span> Settings
             </NavLink>
+            @if (signedInAs is not null)
+            {
+                <form method="post" action="/auth/logout" class="nav-signout" data-enhance="false">
+                    <AntiforgeryToken />
+                    <button type="submit" class="nav-link" title="Signed in as @signedInAs">Sign out</button>
+                </form>
+            }
         </div>
     </div>
 </nav>
@@ -55,8 +63,16 @@
     private string searchQuery = string.Empty;
     private bool showCollectionDrop;
     private List<AnimeOverseer.Server.Models.AnimeCollection> manualCollections = [];
+    private string? signedInAs;
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        signedInAs = state.User.Identity?.IsAuthenticated == true ? state.User.Identity.Name : null;
+        OnInitializedCore();
+    }
+
+    private void OnInitializedCore()
     {
         SyncSearchQuery(NavManager.Uri);
         NavManager.LocationChanged += OnLocationChanged;

@@ -8,6 +8,7 @@
 @inject MediaRequestService MediaRequestService
 @inject MediaLibraryService MediaLibraryService
 @inject AnimeReviewService AnimeReviewService
+@inject IServiceScopeFactory ScopeFactory
 
 <PageTitle>@(anime?.Title ?? "Loading...") - AnimeOverseer</PageTitle>
 
@@ -63,6 +64,49 @@
             {
                 <span class="in-library-badge">&#x2713; In Library</span>
             }
+            <div class="collection-menu">
+                <button class="btn btn-collection" @onclick="ToggleCollectionMenuAsync" aria-haspopup="true" aria-expanded="@_showCollectionMenu">
+                    <span>+ Add to Collection</span><span class="collection-menu-caret">&#x25BE;</span>
+                </button>
+                @if (_showCollectionMenu)
+                {
+                    <div class="collection-menu-backdrop" @onclick="CloseCollectionMenu"></div>
+                    <div class="collection-menu-panel" role="menu">
+                        @if (_manualCollections.Count == 0)
+                        {
+                            <p class="collection-menu-empty">No manual collections yet.</p>
+                        }
+                        else
+                        {
+                            <ul class="collection-menu-list">
+                                @foreach (var collection in _manualCollections)
+                                {
+                                    var isMember = _memberCollectionIds.Contains(collection.Id);
+                                    <li>
+                                        <button class="collection-menu-item @(isMember ? "member" : "")" role="menuitemcheckbox" aria-checked="@isMember"
+                                                @onclick="() => ToggleCollectionMembershipAsync(collection.Id)" disabled="@_isSavingCollection"
+                                                title="@(isMember ? "Remove from" : "Add to") @collection.Name">
+                                            <span class="collection-menu-check">@(isMember ? "✓" : "")</span>
+                                            <span class="collection-menu-name">@collection.Name</span>
+                                            <small>@collection.Items.Count</small>
+                                        </button>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                        <div class="collection-menu-create">
+                            <input @bind="_newCollectionName" @bind:event="oninput" @onkeydown="OnNewCollectionKeyDown"
+                                   placeholder="New collection name" aria-label="New collection name" maxlength="100" />
+                            <button class="btn btn-request" @onclick="CreateCollectionWithAnimeAsync"
+                                    disabled="@(_isSavingCollection || string.IsNullOrWhiteSpace(_newCollectionName))">Create</button>
+                        </div>
+                        @if (!string.IsNullOrEmpty(_collectionMessage))
+                        {
+                            <p class="collection-menu-message">@_collectionMessage</p>
+                        }
+                    </div>
+                }
+            </div>
             @if (_requestResult.HasValue)
             {
                 <span class="request-result @(_requestResult.Value.Ok ? "result-ok" : "result-error")">
@@ -387,6 +431,12 @@
     private bool _isPreviewExpanded;
     private string _customEnglishTitle = string.Empty;
     private List<QuickFilterRanking> _quickFilterRankings = [];
+    private bool _showCollectionMenu;
+    private bool _isSavingCollection;
+    private List<AnimeCollection> _manualCollections = [];
+    private HashSet<int> _memberCollectionIds = [];
+    private string _newCollectionName = string.Empty;
+    private string? _collectionMessage;
 
     private List<AnimeRelation> Recommendations => anime?.Relations ?? [];
     private static readonly string[] RelationOrder = ["Prequel", "Sequel", "Parent Story", "Side Story", "Alternative Version", "Summary", "Full Story", "Character", "Other", "Adaptation"];
@@ -560,6 +610,104 @@
         {
             _isRequesting = false;
         }
+    }
+
+    // Collection operations use their own scope so they never share the circuit's DbContext
+    // with the background recommendation/related-anime loads.
+    private async Task<T> WithCollectionsAsync<T>(Func<CollectionService, Task<T>> action)
+    {
+        using var scope = ScopeFactory.CreateScope();
+        return await action(scope.ServiceProvider.GetRequiredService<CollectionService>());
+    }
+
+    private async Task LoadManualCollectionsAsync()
+    {
+        var all = await WithCollectionsAsync(service => service.GetAllAsync());
+        _manualCollections = all.Where(collection => collection.Type == CollectionType.Manual).ToList();
+        _memberCollectionIds = _manualCollections
+            .Where(collection => collection.Items.Any(item => item.AnimeId == Id))
+            .Select(collection => collection.Id).ToHashSet();
+    }
+
+    private async Task ToggleCollectionMenuAsync()
+    {
+        if (_showCollectionMenu) { CloseCollectionMenu(); return; }
+        _collectionMessage = null;
+        await LoadManualCollectionsAsync();
+        _showCollectionMenu = true;
+    }
+
+    private void CloseCollectionMenu()
+    {
+        _showCollectionMenu = false;
+        _newCollectionName = string.Empty;
+        _collectionMessage = null;
+    }
+
+    private async Task ToggleCollectionMembershipAsync(int collectionId)
+    {
+        if (anime is null) return;
+        _isSavingCollection = true;
+        _collectionMessage = null;
+        try
+        {
+            var name = _manualCollections.FirstOrDefault(c => c.Id == collectionId)?.Name;
+            if (_memberCollectionIds.Contains(collectionId))
+            {
+                await WithCollectionsAsync(async service => { await service.RemoveAnimeAsync(collectionId, anime.Id); return true; });
+                _collectionMessage = $"Removed from {name}.";
+            }
+            else
+            {
+                var added = await WithCollectionsAsync(service => service.AddAnimeAsync(collectionId, anime.Id));
+                _collectionMessage = added ? $"Added to {name}." : "That collection is no longer available.";
+            }
+            await LoadManualCollectionsAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error updating collection: {ex.Message}");
+            _collectionMessage = "Could not update the collection.";
+        }
+        finally { _isSavingCollection = false; }
+    }
+
+    private async Task CreateCollectionWithAnimeAsync()
+    {
+        if (anime is null || string.IsNullOrWhiteSpace(_newCollectionName) || _isSavingCollection) return;
+        var name = _newCollectionName.Trim();
+        if (name.Length > 100) name = name[..100];
+        if (_manualCollections.Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            _collectionMessage = $"A collection named \"{name}\" already exists.";
+            return;
+        }
+
+        _isSavingCollection = true;
+        _collectionMessage = null;
+        try
+        {
+            await WithCollectionsAsync(async service =>
+            {
+                var created = await service.CreateAsync(name, null, CollectionType.Manual, null);
+                return await service.AddAnimeAsync(created.Id, anime.Id);
+            });
+            _newCollectionName = string.Empty;
+            _collectionMessage = $"Created {name} and added this anime.";
+            await LoadManualCollectionsAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error creating collection: {ex.Message}");
+            _collectionMessage = "Could not create the collection.";
+        }
+        finally { _isSavingCollection = false; }
+    }
+
+    private async Task OnNewCollectionKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await CreateCollectionWithAnimeAsync();
+        else if (e.Key == "Escape") CloseCollectionMenu();
     }
 
     private void goBack() => NavManager.NavigateTo("/");
