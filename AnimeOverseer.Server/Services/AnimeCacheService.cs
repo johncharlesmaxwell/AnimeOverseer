@@ -155,9 +155,9 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         return syncedIds.Distinct().ToList();
     }
 
-    public async Task<List<Anime>> GetTopUpcomingAsync(int skip, int take)
+    public async Task<List<Anime>> GetTopUpcomingAsync(int skip, int take, AnimeScope? scope = null)
     {
-        var ids = await GetTopUpcomingIdsAsync();
+        var ids = await ScopeRankedIdsAsync(await GetTopUpcomingIdsAsync(), scope);
         var pageIds = ids.Skip(skip).Take(take).ToArray();
         if (pageIds.Length == 0) return [];
         var animes = await CardQuery().Where(anime => anime.AniListId != null && pageIds.Contains(anime.AniListId.Value)).ToListAsync();
@@ -165,10 +165,10 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         return animes.OrderBy(anime => order[anime.AniListId!.Value]).ToList();
     }
 
-    public async Task<int> GetTopUpcomingCountAsync() => (await GetTopUpcomingIdsAsync()).Count;
+    public async Task<int> GetTopUpcomingCountAsync(AnimeScope? scope = null) => (await ScopeRankedIdsAsync(await GetTopUpcomingIdsAsync(), scope)).Count;
 
-    public Task<List<Anime>> GetQuickFilterAsync(string preset, int skip, int take) => GetRankedAnimeAsync(preset, skip, take);
-    public async Task<int> GetQuickFilterCountAsync(string preset) => (await GetRankedIdsAsync(preset)).Count;
+    public Task<List<Anime>> GetQuickFilterAsync(string preset, int skip, int take, AnimeScope? scope = null) => GetRankedAnimeAsync(preset, skip, take, scope);
+    public async Task<int> GetQuickFilterCountAsync(string preset, AnimeScope? scope = null) => (await ScopeRankedIdsAsync(await GetRankedIdsAsync(preset), scope)).Count;
 
     public async Task<List<QuickFilterRanking>> GetQuickFilterRankingsAsync(int animeId)
     {
@@ -201,9 +201,9 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         await db.SaveChangesAsync(ct);
     }
 
-    private async Task<List<Anime>> GetRankedAnimeAsync(string preset, int skip, int take)
+    private async Task<List<Anime>> GetRankedAnimeAsync(string preset, int skip, int take, AnimeScope? scope)
     {
-        var ids = await GetRankedIdsAsync(preset);
+        var ids = await ScopeRankedIdsAsync(await GetRankedIdsAsync(preset), scope);
         var pageIds = ids.Skip(skip).Take(take).ToArray();
         if (pageIds.Length == 0) return [];
         var animes = await CardQuery().Where(anime => anime.AniListId != null && pageIds.Contains(anime.AniListId.Value)).ToListAsync();
@@ -410,14 +410,61 @@ public class AnimeCacheService(AnimeDbContext db, AniListApiService aniList, Jik
         return localIds.Count;
     }
 
-    public Task<List<Anime>> GetRecentAsync(int skip, int take) => CardQuery().OrderByDescending(a => a.StartDate).Skip(skip).Take(take).ToListAsync();
+    public async Task<List<Anime>> GetRecentAsync(int skip, int take, AnimeScope? scope = null)
+        => await (await ApplyScopeAsync(CardQuery(), scope)).OrderByDescending(a => a.StartDate).Skip(skip).Take(take).ToListAsync();
     public Task<int> GetTotalCountAsync() => db.Animes.CountAsync();
-    public Task<List<Anime>> GetFilteredAsync(FilterState state, int skip, int take) => FilterQueryBuilder.Apply(CardQuery(), state).OrderByDescending(a => a.StartDate).Skip(skip).Take(take).ToListAsync();
+    public async Task<List<Anime>> GetFilteredAsync(FilterState state, int skip, int take, AnimeScope? scope = null)
+        => await FilterQueryBuilder.Apply(await ApplyScopeAsync(CardQuery(), scope), state, scope?.LibraryAnimeIds).OrderByDescending(a => a.StartDate).Skip(skip).Take(take).ToListAsync();
     public Task<int> GetFilteredCountAsync(FilterState state) => FilterQueryBuilder.Apply(db.Animes.AsNoTracking(), state).CountAsync();
     public Task<List<string>> GetGenreNamesAsync() => GetCachedNamesAsync(GenreNamesCacheKey, db.Genres);
     public Task<List<string>> GetThemeNamesAsync() => GetCachedNamesAsync(ThemeNamesCacheKey, db.Themes);
     public Task<List<string>> GetDemographicNamesAsync() => GetCachedNamesAsync(DemographicNamesCacheKey, db.Demographics);
-    public Task<List<Anime>> GetMostFavoritedAsync(int skip, int take) => CardQuery().OrderByDescending(a => a.Requests.Count).Skip(skip).Take(take).ToListAsync();
+    public async Task<List<Anime>> GetMostFavoritedAsync(int skip, int take, AnimeScope? scope = null)
+        => await (await ApplyScopeAsync(CardQuery(), scope)).OrderByDescending(a => a.Requests.Count).Skip(skip).Take(take).ToListAsync();
+
+    /// <summary>
+    /// Narrows a query to the dashboard quick filters. NSFW tags are resolved to IDs here,
+    /// matching names case-insensitively like <see cref="NsfwFilterSettings.Matches"/>.
+    /// </summary>
+    private async Task<IQueryable<Anime>> ApplyScopeAsync(IQueryable<Anime> query, AnimeScope? scope)
+    {
+        if (scope is null || !scope.IsActive) return query;
+
+        if (scope.Library != TriFilter.All)
+        {
+            var libraryIds = scope.LibraryAnimeIds?.ToList() ?? [];
+            query = scope.Library == TriFilter.Only
+                ? query.Where(anime => libraryIds.Contains(anime.Id))
+                : query.Where(anime => !libraryIds.Contains(anime.Id));
+        }
+
+        if (scope.Nsfw != TriFilter.All)
+        {
+            var genreNames = scope.NsfwGenres.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var themeNames = scope.NsfwThemes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var genreIds = (await db.Genres.AsNoTracking().Select(g => new { g.Id, g.Name }).ToListAsync())
+                .Where(g => genreNames.Contains(g.Name)).Select(g => g.Id).ToList();
+            var themeIds = (await db.Themes.AsNoTracking().Select(t => new { t.Id, t.Name }).ToListAsync())
+                .Where(t => themeNames.Contains(t.Name)).Select(t => t.Id).ToList();
+            query = scope.Nsfw == TriFilter.Only
+                ? query.Where(anime => anime.AnimeGenres.Any(g => genreIds.Contains(g.GenreId)) || anime.AnimeThemes.Any(t => themeIds.Contains(t.ThemeId)))
+                : query.Where(anime => !anime.AnimeGenres.Any(g => genreIds.Contains(g.GenreId)) && !anime.AnimeThemes.Any(t => themeIds.Contains(t.ThemeId)));
+        }
+
+        return query;
+    }
+
+    /// <summary>The ranked AniList IDs in rank order, keeping only anime the scope allows.</summary>
+    private async Task<List<int>> ScopeRankedIdsAsync(List<int> rankedIds, AnimeScope? scope)
+    {
+        if (scope is null || !scope.IsActive || rankedIds.Count == 0) return rankedIds;
+        var allowed = (await (await ApplyScopeAsync(db.Animes.AsNoTracking(), scope))
+                .Where(anime => anime.AniListId != null && rankedIds.Contains(anime.AniListId.Value))
+                .Select(anime => anime.AniListId!.Value)
+                .ToListAsync())
+            .ToHashSet();
+        return rankedIds.Where(allowed.Contains).ToList();
+    }
     public Task<int> GetMostFavoritedCountAsync() => db.Animes.CountAsync();
     public Task<List<Genre>> GetAllGenresAsync() => db.Genres.OrderBy(x => x.Name).ToListAsync();
     public Task<List<Theme>> GetAllThemesAsync() => db.Themes.OrderBy(x => x.Name).ToListAsync();

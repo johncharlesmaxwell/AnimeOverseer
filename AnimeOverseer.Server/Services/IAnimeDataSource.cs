@@ -5,9 +5,9 @@ namespace AnimeOverseer.Server.Services
     public interface IAnimeDataSource
     {
         Task<List<Anime>> GetSeasonAnimes(int year, string season, bool forceRefresh = false);
-        Task<List<Anime>> GetRecentAsync(int skip, int take);
+        Task<List<Anime>> GetRecentAsync(int skip, int take, AnimeScope? scope = null);
         Task<int> GetTotalCountAsync();
-        Task<List<Anime>> GetFilteredAsync(FilterState state, int skip, int take);
+        Task<List<Anime>> GetFilteredAsync(FilterState state, int skip, int take, AnimeScope? scope = null);
         Task<int> GetFilteredCountAsync(FilterState state);
         Task<List<string>> GetGenreNamesAsync();
         Task<List<string>> GetThemeNamesAsync();
@@ -20,12 +20,12 @@ namespace AnimeOverseer.Server.Services
         Task<List<Demographic>> GetAllDemographicsAsync();
         Task<List<AnimeRelation>> GetRecommendationsAsync(int animeId);
         Task<List<AnimeRelation>> GetRelatedAnimeAsync(int animeId);
-        Task<List<Anime>> GetMostFavoritedAsync(int skip, int take);
+        Task<List<Anime>> GetMostFavoritedAsync(int skip, int take, AnimeScope? scope = null);
         Task<int> GetMostFavoritedCountAsync();
-        Task<List<Anime>> GetTopUpcomingAsync(int skip, int take);
-        Task<int> GetTopUpcomingCountAsync();
-        Task<List<Anime>> GetQuickFilterAsync(string preset, int skip, int take);
-        Task<int> GetQuickFilterCountAsync(string preset);
+        Task<List<Anime>> GetTopUpcomingAsync(int skip, int take, AnimeScope? scope = null);
+        Task<int> GetTopUpcomingCountAsync(AnimeScope? scope = null);
+        Task<List<Anime>> GetQuickFilterAsync(string preset, int skip, int take, AnimeScope? scope = null);
+        Task<int> GetQuickFilterCountAsync(string preset, AnimeScope? scope = null);
         Task<List<QuickFilterRanking>> GetQuickFilterRankingsAsync(int animeId);
     }
 }

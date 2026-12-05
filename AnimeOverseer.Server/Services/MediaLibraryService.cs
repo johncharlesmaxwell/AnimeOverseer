@@ -1,6 +1,8 @@
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
+using AnimeOverseer.Server.Data;
 using AnimeOverseer.Server.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace AnimeOverseer.Server.Services;
 
@@ -138,6 +140,44 @@ public class MediaLibraryService(IServiceScopeFactory scopeFactory, IHttpClientF
     }
 
     public void Invalidate() => _lastRefreshed = DateTime.MinValue;
+
+    private (DateTime LibraryVersion, DateTime BuiltAt, IReadOnlySet<int> Ids)? _libraryAnimeIds;
+    private readonly SemaphoreSlim _libraryAnimeIdsLock = new(1, 1);
+
+    /// <summary>
+    /// IDs of catalogue anime that <see cref="IsInSonarr(Anime)"/> or <see cref="IsInRadarr(Anime)"/>
+    /// would mark on a dashboard card, so the dashboard can filter by library in its query.
+    /// Cards carry no title aliases, so neither does this match. Rebuilt when the library
+    /// refreshes, or after two minutes so newly synced anime are picked up.
+    /// </summary>
+    public async Task<IReadOnlySet<int>> GetLibraryAnimeIdsAsync()
+    {
+        await EnsureRefreshedAsync();
+        if (CachedLibraryAnimeIds() is { } ids) return ids;
+
+        // Pages loading together would otherwise each rebuild the set.
+        await _libraryAnimeIdsLock.WaitAsync();
+        try
+        {
+            if (CachedLibraryAnimeIds() is { } built) return built;
+            var version = _lastRefreshed;
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AnimeDbContext>();
+            var rows = await db.Animes.AsNoTracking()
+                .Select(anime => new Anime { Id = anime.Id, Title = anime.Title, OriginalTitle = anime.OriginalTitle, Type = anime.Type })
+                .ToListAsync();
+            var (sonarr, radarr) = (_sonarrTitles, _radarrTitles);
+            ids = rows.Where(anime => sonarr.Matches(anime) || radarr.Matches(anime)).Select(anime => anime.Id).ToHashSet();
+            _libraryAnimeIds = (version, DateTime.UtcNow, ids);
+            return ids;
+        }
+        finally { _libraryAnimeIdsLock.Release(); }
+    }
+
+    private IReadOnlySet<int>? CachedLibraryAnimeIds() =>
+        _libraryAnimeIds is { } cached && cached.LibraryVersion == _lastRefreshed && DateTime.UtcNow - cached.BuiltAt < TimeSpan.FromMinutes(2)
+            ? cached.Ids
+            : null;
 
     private async Task RefreshSonarrAsync(SettingsService settings)
     {
